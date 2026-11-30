@@ -28,6 +28,7 @@ class BackupReceiver : BroadcastReceiver() {
 
 object NetworkWatch {
     private var registered = false
+    @Volatile private var ultimoDisparo = 0L
     fun start(c: Context) {
         if (registered) return
         val app = c.applicationContext
@@ -37,6 +38,10 @@ object NetworkWatch {
                 override fun onAvailable(network: Network) {
                     if (!Prefs.autoBackup || Prefs2.backupPaused) return
                     if (Backup.isWorkRunning(app)) return
+                    // no máximo 1 vez a cada 30 min (a rede "volta" toda hora: Wi-Fi ↔ dados, troca de antena)
+                    val agora = System.currentTimeMillis()
+                    if (agora - ultimoDisparo < 30 * 60_000L) return
+                    ultimoDisparo = agora
                     if (!Checkpoint.shouldResume() && Prefs.lastError.isBlank()) return
                     val caps = try { cm.getNetworkCapabilities(network) } catch (_: Exception) { null } ?: return
                     val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)

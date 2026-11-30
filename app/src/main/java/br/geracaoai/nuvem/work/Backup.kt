@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -188,6 +189,17 @@ object Backup {
     }
 
     /** Agenda a continuação depois de um timeout ou queda, sem rodar em paralelo. */
+    /**
+     * Espera crescente depois de falhas seguidas (2, 5, 15, 30, 60 min). Antes: erro → nova tentativa a cada 1-2 min,
+     * agendada de dois jeitos ao mesmo tempo, para sempre — acordava o celular sem parar e mostrava "fazendo backup".
+     */
+    fun proximaEspera(): Long {
+        val n = Prefs.raw.getInt("bk_falhas", 0) + 1
+        Prefs.raw.edit().putInt("bk_falhas", n).apply()
+        return longArrayOf(2, 5, 15, 30, 60)[(n - 1).coerceIn(0, 4)]
+    }
+    fun zerarFalhas() { Prefs.raw.edit().putInt("bk_falhas", 0).apply() }
+
     fun continueSoon(c: Context, delayMin: Long = 1) {
         if (Prefs2.backupPaused || !Prefs.autoBackup) return
         val b = OneTimeWorkRequestBuilder<BackupWorker>()
@@ -278,7 +290,7 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         if (!Td.awaitReady()) {
             Prefs.lastError = "Telegram ainda não conectou. Tentando de novo."
             DiagLog.log("BACKUP", "não começou: Telegram não ficou pronto, nova tentativa")
-            keep.release(); Backup.continueSoon(applicationContext, 2); return Result.retry()
+            keep.release(); Backup.continueSoon(applicationContext, Backup.proximaEspera()); return Result.success()
         }
         if (!Backup.tryStart(id.toString())) {
             Prefs.lastError = "Outro backup ainda está terminando. Começa logo em seguida."
@@ -288,11 +300,28 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         DiagLog.log("BACKUP", "começou")
         return try {
             startForegroundSafe()
-            runBackup().also { DiagLog.log("BACKUP", "rodada terminou: $it") }
+            // Vigia: 20 min sem nenhum avanço (nenhum arquivo, nenhum byte) = travado. Para tudo, solta o celular e
+            // tenta mais tarde, em vez de ficar "fazendo backup" sem fazer nada com o celular acordado.
+            ultimoAvanco = SystemClock.elapsedRealtime()
+            coroutineScope {
+                val vigia = launch {
+                    while (true) {
+                        delay(60_000)
+                        if (SystemClock.elapsedRealtime() - ultimoAvanco > 20 * 60_000L) {
+                            travou = true
+                            DiagLog.log("BACKUP", "20 min sem avançar: parando e tentando mais tarde")
+                            this@coroutineScope.cancel(CancellationException("sem avanço"))
+                        }
+                    }
+                }
+                try { runBackup() } finally { vigia.cancel() }
+            }.also { Backup.zerarFalhas(); DiagLog.log("BACKUP", "rodada terminou: $it") }
         } catch (e: java.util.concurrent.CancellationException) {
+            if (travou) return pararTravado()
             if (Checkpoint.shouldResume() && !Prefs2.backupPaused) Backup.continueSoon(applicationContext, 1)
             throw e
         } catch (e: CancellationException) {
+            if (travou) return pararTravado()
             if (Checkpoint.shouldResume() && !Prefs2.backupPaused) Backup.continueSoon(applicationContext, 1)
             throw e
         } catch (e: Exception) {
@@ -309,13 +338,23 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 Backup.saveLastRun("Conexão com o Telegram caiu no meio; continua sozinho em 2 min")
             } else Prefs.lastError = e.message ?: "erro"
             try { setProgress(workDataOf("name" to "Erro: ${e.message}")) } catch (_: Exception) {}
-            Backup.continueSoon(applicationContext, 2)
-            if (e is TdException && (e.code == 429 || e.code == 408 || e.code >= 500)) Result.retry() else Result.retry()
+            // uma tentativa só, com espera crescente (antes: continueSoon + Result.retry = duas filas de tentativas)
+            Backup.continueSoon(applicationContext, Backup.proximaEspera())
+            Result.success()
         } finally {
             keep.release()
             Backup.live.value = null
             Backup.end(id.toString())
         }
+    }
+
+    @Volatile private var ultimoAvanco = 0L
+    @Volatile private var travou = false
+    private fun pararTravado(): Result {
+        Prefs.lastError = "Backup parou: 20 min sem avançar. Tenta de novo sozinho mais tarde."
+        Backup.saveLastRun("Parou por falta de avanço (Telegram sem responder?). Nova tentativa mais tarde.")
+        Backup.continueSoon(applicationContext, Backup.proximaEspera())
+        return Result.success()
     }
 
     private suspend fun runBackup(): Result {
@@ -329,6 +368,7 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         val queueAtStart = BackupQueue.current()
         // [pct] = % do arquivo atual. A tela lê o ao vivo na hora; banco e notificação no máximo 1x por segundo.
         fun report(d: Int, total: Int, name: String, pct: Int) {
+            ultimoAvanco = SystemClock.elapsedRealtime()
             Backup.beat()
             val cur = (bytesDone + partial).let { if (bytesTotal > 0) it.coerceAtMost(bytesTotal) else it }
             val tNow = SystemClock.elapsedRealtime()
