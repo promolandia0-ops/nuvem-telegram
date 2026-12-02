@@ -26,7 +26,8 @@ object OrganizarTopicos {
 
     fun iniciar(c: Context) {
         WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<OrganizarWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+            OneTimeWorkRequestBuilder<OrganizarWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 1, java.util.concurrent.TimeUnit.MINUTES).build())
         estado.value = "Começando…"
     }
     fun cancelar(c: Context) { WorkManager.getInstance(c).cancelUniqueWork(NOME); estado.value = null }
@@ -47,6 +48,8 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
 
     override suspend fun doWork(): Result {
         runCatching { setForeground(info("Preparando…", 0, 0)) }
+        // mantém o celular e o Wi-Fi acordados enquanto organiza (antes: saía do app / apagava a tela e parava)
+        val keep = KeepAlive(applicationContext).also { it.acquire() }
         try {
             Td.init(applicationContext)
             if (!Td.awaitReady(60_000)) { OrganizarTopicos.estado.value = "Telegram não conectou. Tente de novo."; return Result.success() }
@@ -122,10 +125,13 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             OrganizarTopicos.estado.value = "Pronto: $movidos organizados (" + porTopico.entries.joinToString(", ") { "${it.key}: ${it.value}" } + ")" +
                 if (falhas > 0) " • $falhas não deram (ficaram onde estavam)" else ""
             return Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            OrganizarTopicos.estado.value = "Parou: ${e.message ?: "erro"}. Toque em Organizar de novo para continuar."
-            return Result.success()
-        }
+            // falha no meio (rede, Telegram): continua sozinho daqui a 1 minuto, de onde parou
+            OrganizarTopicos.estado.value = "Pausa: ${e.message ?: "erro"}. Continua sozinho em 1 min."
+            return Result.retry()
+        } finally { keep.release() }
     }
 
     /** Copia as mensagens para o tópico (dentro do Telegram) e espera cada cópia chegar. true = chegou. */

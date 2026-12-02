@@ -62,6 +62,7 @@ class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
 
     override suspend fun doWork(): Result {
         runCatching { setForeground(info("Preparando…", 0, 0)) }
+        val keep = KeepAlive(applicationContext).also { it.acquire() }
         var det: Nudez? = null
         try {
             Td.init(applicationContext)
@@ -119,6 +120,6 @@ class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
         } catch (e: Exception) {
             Putaria.estado.value = "Parou: ${e.message ?: "erro"}. Toque de novo para continuar de onde parou."
             return Result.success()
-        } finally { runCatching { det?.close() } }
+        } finally { runCatching { det?.close() }; keep.release() }
     }
 }
