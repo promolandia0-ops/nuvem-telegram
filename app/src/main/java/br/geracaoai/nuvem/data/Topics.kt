@@ -61,7 +61,8 @@ object Topics {
 
     /** Nome do tópico do tipo do arquivo (modo "por tipo"). */
     fun tipoDe(mime: String, name: String): String {
-        val m = mime.ifBlank { FileScan.mimeOf(name) }
+        // tipo genérico (ex.: application/octet-stream) → olha a extensão do nome (.mp4, .jpg…)
+        val m = if (mime.startsWith("image/") || mime.startsWith("video/")) mime else FileScan.mimeOf(name).ifBlank { mime }
         return when { m.startsWith("image/") -> "Fotos"; m.startsWith("video/") -> "Vídeos"; else -> "Arquivos" }
     }
     /** Tópico de um arquivo: por tipo (Fotos/Vídeos/Arquivos; MEGA tem o seu) ou pelo álbum, conforme o Ajuste. */

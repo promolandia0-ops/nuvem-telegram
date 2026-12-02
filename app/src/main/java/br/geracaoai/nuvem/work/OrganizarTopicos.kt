@@ -56,11 +56,12 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             aviso("Lendo o que já está na nuvem…", 0, 0)
             runCatching { Repo.reconcileCloud(force = true) }
             val origens = Prefs.allKnownChats().filter { it != Prefs.secretChatId }
-            // os "assistidos no Telegram" têm o lugar deles: ficam como estão
-            val itens = origens.flatMap { Db.allForIndex(it) }.filter { it.folder != WATCHED_FOLDER }
+            // tudo, inclusive os vídeos "assistidos no Telegram" (no modo por tipo vão para Vídeos)
+            val itens = origens.flatMap { Db.allForIndex(it) }
             if (itens.isEmpty()) { OrganizarTopicos.estado.value = "Nada para organizar."; return Result.success() }
             val total = itens.size
             var feito = 0; var movidos = 0; var falhas = 0
+            val porTopico = LinkedHashMap<String, Int>()
             // tópico de cada tipo (cria se ainda não existir)
             val topicos = HashMap<String, Int>()
             suspend fun topico(tipo: String) = topicos.getOrPut(tipo) { Topics.idFor(dest.id, tipo) }
@@ -89,9 +90,20 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                     }
                     fora
                 } else doChat
-                for ((tipo, doTipo) in pendentes.groupBy { nomeTopico(it) }) {
+                // na ordem em que foram enviados (do mais antigo ao mais novo), fotos e vídeos misturados (antes: todas as fotos e só depois os vídeos,
+                // então os vídeos ficavam para o fim e não andavam se a tarefa parasse no meio).
+                // Lotes = sequências seguidas do mesmo tópico (até 50 por vez).
+                val ordem = pendentes.sortedBy { it.msgId }
+                val lotes = ArrayList<Pair<String, List<CloudItem>>>()
+                for (it in ordem) {
+                    val t = nomeTopico(it)
+                    val u = lotes.lastOrNull()
+                    if (u != null && u.first == t && u.second.size < 50) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
+                }
+                for ((tipo, loteDesc) in lotes) {
                     val alvo = topico(tipo)
-                    for (lote in doTipo.sortedBy { it.msgId }.chunked(50)) {
+                    val lote = loteDesc.sortedBy { it.msgId }
+                    run {
                         if (isStopped) { OrganizarTopicos.estado.value = null; return Result.success() }
                         aviso("$tipo: ${feito + 1} a ${minOf(feito + lote.size, total)} de $total", feito, total)
                         val ok = copiar(chat, dest.id, alvo, lote.map { it.msgId })
@@ -101,12 +113,14 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                             okIds.forEach { Db.deleteCloud(chat, it) }
                         }
                         movidos += okIds.size; falhas += lote.size - okIds.size; feito += lote.size
+                        porTopico[tipo] = (porTopico[tipo] ?: 0) + okIds.size
                     }
                 }
             }
             aviso("Atualizando a galeria…", total, total)
             runCatching { Repo.reconcileCloud(force = true) }
-            OrganizarTopicos.estado.value = "Pronto: $movidos organizados nos tópicos" + if (falhas > 0) " • $falhas não deram (ficaram onde estavam)" else ""
+            OrganizarTopicos.estado.value = "Pronto: $movidos organizados (" + porTopico.entries.joinToString(", ") { "${it.key}: ${it.value}" } + ")" +
+                if (falhas > 0) " • $falhas não deram (ficaram onde estavam)" else ""
             return Result.success()
         } catch (e: Exception) {
             OrganizarTopicos.estado.value = "Parou: ${e.message ?: "erro"}. Toque em Organizar de novo para continuar."
