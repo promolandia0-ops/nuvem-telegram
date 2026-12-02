@@ -101,6 +101,41 @@ object Repo {
             .filter { it.title.equals(CHANNEL_TITLE, true) && it.type is TdApi.ChatTypeSupergroup }
     }
     suspend fun findNuvemChannels(): List<TdApi.Chat> = findNuvemChats()
+
+    /** Um grupo/canal da conta em que você pode guardar: o tipo dele e se você é dono. */
+    data class MeuGrupo(val chat: TdApi.Chat, val tipo: String, val dono: Boolean)
+
+    /**
+     * TODOS os grupos e canais em que esta conta é dona ou administradora (qualquer nome) — para usar um grupo que
+     * já existe, inclusive um que foi passado de outra conta. Grupos com tópicos e "Nuvem" aparecem primeiro.
+     */
+    suspend fun meusGrupos(): List<MeuGrupo> = withContext(Dispatchers.IO) {
+        loadChatList()
+        val ids = try { Td.send(TdApi.GetChats(TdApi.ChatListMain(), 500), 30_000).chatIds } catch (_: Exception) { longArrayOf() }
+        val out = ArrayList<MeuGrupo>()
+        for (id in ids) {
+            val c = try { Td.send(TdApi.GetChat(id), 15_000) } catch (_: Exception) { continue }
+            when (val t = c.type) {
+                is TdApi.ChatTypeSupergroup -> {
+                    val sg = try { Td.send(TdApi.GetSupergroup(t.supergroupId), 15_000) } catch (_: Exception) { continue }
+                    val st = sg.status
+                    val dono = st is TdApi.ChatMemberStatusCreator
+                    val admin = st is TdApi.ChatMemberStatusAdministrator
+                    if (!dono && !admin) continue
+                    val tipo = if (t.isChannel) DestKind.CHANNEL else if (sg.isForum) DestKind.FORUM else DestKind.GROUP
+                    out += MeuGrupo(c, tipo, dono)
+                }
+                is TdApi.ChatTypeBasicGroup -> {
+                    val bg = try { Td.send(TdApi.GetBasicGroup(t.basicGroupId), 15_000) } catch (_: Exception) { continue }
+                    val dono = bg.status is TdApi.ChatMemberStatusCreator
+                    if (!dono && bg.status !is TdApi.ChatMemberStatusAdministrator) continue
+                    out += MeuGrupo(c, DestKind.GROUP, dono)
+                }
+                else -> {}
+            }
+        }
+        out.sortedWith(compareBy<MeuGrupo>({ it.tipo != DestKind.FORUM }, { !it.chat.title.contains(CHANNEL_TITLE, true) }, { !it.dono }, { it.chat.title.lowercase() }))
+    }
     /**
      * Cria um destino no Telegram tentando, nesta ordem: grupo com tópicos, grupo comum, canal.
      * Contas novas muitas vezes não podem criar canal, mas ainda criam grupo. Se tudo falhar,

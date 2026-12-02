@@ -148,7 +148,7 @@ fun traduz(m: String?): String {
 @Composable
 fun DestinationScreen(onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var found by remember { mutableStateOf<List<TdApi.Chat>?>(null) }
+    var found by remember { mutableStateOf<List<Repo.MeuGrupo>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var kind by remember { mutableStateOf(DestKind.effective()) }
@@ -157,7 +157,7 @@ fun DestinationScreen(onDone: () -> Unit) {
     var pending by remember { mutableStateOf<(suspend () -> TdApi.Chat)?>(null) }
     var pendingKind by remember { mutableStateOf(DestKind.effective()) }
     val existing = remember { Dest.hasExistingBackup() }
-    LaunchedEffect(Unit) { found = try { Repo.findNuvemChannels() } catch (_: Exception) { emptyList() } }
+    LaunchedEffect(Unit) { found = try { Repo.meusGrupos() } catch (_: Exception) { emptyList() } }
     fun run(chosen: String, f: suspend () -> TdApi.Chat) {
         busy = true
         scope.launch {
@@ -184,9 +184,14 @@ fun DestinationScreen(onDone: () -> Unit) {
         Spacer(Modifier.height(4.dp))
         Text(DestKind.hint(kind), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
-        if (found == null) CircularProgressIndicator()
-        found?.forEach { c -> OutlinedCard({ pick(kind) { c } }, Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            ListItem(headlineContent = { Text("Usar “${c.title}” já existente") }, leadingContent = { Icon(Icons.Rounded.Folder, null) }) } }
+        // grupos e canais que você já tem (dono ou admin), com qualquer nome — inclusive o que veio de outra conta
+        if (found == null) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(10.dp)); Text("Procurando os seus grupos…") }
+        if (found?.isNotEmpty() == true) Text("Seus grupos e canais", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        found?.forEach { g -> OutlinedCard({ pick(g.tipo) { g.chat } }, Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            ListItem(headlineContent = { Text("Usar “${g.chat.title}”") },
+                supportingContent = { Text(DestKind.label(g.tipo) + if (g.dono) " • você é o dono" else " • você é admin") },
+                leadingContent = { Icon(if (g.tipo == DestKind.FORUM) Icons.Rounded.Forum else Icons.Rounded.Folder, null) }) } }
+        if (found?.isEmpty() == true) Text("Nenhum grupo seu achado nesta conta. Se acabou de receber um grupo, abra o Telegram uma vez e volte aqui.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
         if (kind == DestKind.SAVED) {
             Button({ pick(DestKind.SAVED) { Repo.savedMessages() } }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
