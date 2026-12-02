@@ -535,7 +535,7 @@ object Repo {
         val need = fresh.filter { (i, h) ->
             i.mime.startsWith("image/") && Db.originalByHash(chatId, h) == null && Db.anyByHash(h)?.folder != ORIGINALS_FOLDER
         }
-        if (need.isNotEmpty()) try { uploadOriginalAlbum(c, need, { _, _ -> }, chatId, topicId) } catch (_: Exception) {}
+        if (need.isNotEmpty()) try { uploadOriginalAlbum(c, need, { _, _ -> }, chatId, Topics.idOriginais(chatId, topicId)) } catch (_: Exception) {}
     }
 
     private suspend fun uploadOrDefer(c: Context, i: LocalItem, h: String, onProgress: (Float) -> Unit, chatId: Long, topicId: Int, folder: String): UploadResult {
@@ -578,7 +578,7 @@ object Repo {
                     if (jpeg != null) {
                         try {
                             uploadFile(jpeg.absolutePath, jpeg.length(), captionFor(d.item, folder), thumb, { }, "image/jpeg", c.cacheDir, meta = metaOf(d.item, d.hash), chatId = d.chatId, topicId = d.topicId)
-                            if (Prefs.originalPhotos) try { uploadOriginalAlbum(c, listOf(d.item to d.hash), { _, _ -> }, d.chatId, d.topicId) } catch (_: Exception) {}
+                            if (Prefs.originalPhotos) try { uploadOriginalAlbum(c, listOf(d.item to d.hash), { _, _ -> }, d.chatId, Topics.idOriginais(d.chatId, d.topicId)) } catch (_: Exception) {}
                             return@forEachIndexed
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) { if (isCancel(e) || Prefs2.backupPaused) throw e }

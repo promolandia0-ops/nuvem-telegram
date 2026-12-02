@@ -69,6 +69,11 @@ object Topics {
     suspend fun idPara(chat: Long, album: String, mime: String, name: String, mega: Boolean = false): Int =
         idFor(chat, if (!Prefs2.topicosPorTipo) album else if (mega) "MEGA" else tipoDe(mime, name))
 
+    /** Os arquivos originais das fotos (qualidade máxima) ficam num tópico só deles: a pasta mostra cada foto uma vez. */
+    const val ORIGINAIS = "Originais (qualidade máxima)"
+    suspend fun idOriginais(chat: Long, topicoDaFoto: Int): Int =
+        if (DestKind.effective() == DestKind.FORUM) idFor(chat, ORIGINAIS).takeIf { it != 0 } ?: topicoDaFoto else topicoDaFoto
+
     suspend fun generalId(chat: Long): Int =
         try { list(chat).firstOrNull { it.isGeneral }?.forumTopicId ?: 0 } catch (_: Exception) { 0 }
 

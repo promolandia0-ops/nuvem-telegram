@@ -8,6 +8,7 @@ import br.geracaoai.nuvem.R
 import br.geracaoai.nuvem.data.*
 import br.geracaoai.nuvem.tg.Td
 import br.geracaoai.nuvem.tg.TdException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.drinkless.tdlib.TdApi
@@ -68,11 +69,10 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             // nome do tópico: por tipo (Fotos/Vídeos/Arquivos) ou pelo nome da pasta (Câmera, WhatsApp…), conforme o Ajuste
             val porTipo = Prefs2.topicosPorTipo
             fun nomeTopico(it: CloudItem): String {
-                if (porTipo) return Topics.tipoDe(it.mime, it.name)
-                var f = it.folder
-                // o documento-original de uma foto vai para a mesma pasta da foto
-                if (f == ORIGINALS_FOLDER) f = Db.visibleByHash(it.chatId, it.hash)?.folder ?: "Originais"
-                return f.ifBlank { "Outros" }.take(120)
+                if (porTipo) return if (it.folder == ORIGINALS_FOLDER) Topics.ORIGINAIS else Topics.tipoDe(it.mime, it.name)
+                // o documento-original (qualidade máxima) de cada foto vai para o tópico dos originais: a pasta mostra a foto uma vez só
+                if (it.folder == ORIGINALS_FOLDER) return Topics.ORIGINAIS
+                return it.folder.ifBlank { "Outros" }.take(120)
             }
 
             for ((chat, doChat) in itens.groupBy { it.chatId }) {
@@ -98,7 +98,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 for (it in ordem) {
                     val t = nomeTopico(it)
                     val u = lotes.lastOrNull()
-                    if (u != null && u.first == t && u.second.size < 50) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
+                    if (u != null && u.first == t && u.second.size < 100) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
                 }
                 for ((tipo, loteDesc) in lotes) {
                     val alvo = topico(tipo)
@@ -138,10 +138,15 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                     options = TdApi.MessageSendOptions().apply { disableNotification = true }
                     sendCopy = true; removeCaption = false
                 }, 60_000)
-                return r.messages.map { m ->
-                    if (m == null) false
-                    else if (m.sendingState == null) true
-                    else runCatching { kotlinx.coroutines.withTimeoutOrNull(180_000) { Td.awaitSend(m.id) }?.message != null }.getOrDefault(false)
+                // espera todas as cópias do lote ao mesmo tempo (antes uma por uma)
+                return kotlinx.coroutines.coroutineScope {
+                    r.messages.map { m ->
+                        async {
+                            if (m == null) false
+                            else if (m.sendingState == null) true
+                            else runCatching { kotlinx.coroutines.withTimeoutOrNull(180_000) { Td.awaitSend(m.id) }?.message != null }.getOrDefault(false)
+                        }
+                    }.map { it.await() }
                 }
             } catch (e: TdException) {
                 // limite do Telegram: espera o que ele pedir e tenta de novo
