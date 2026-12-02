@@ -64,6 +64,15 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             // tópico de cada tipo (cria se ainda não existir)
             val topicos = HashMap<String, Int>()
             suspend fun topico(tipo: String) = topicos.getOrPut(tipo) { Topics.idFor(dest.id, tipo) }
+            // nome do tópico: por tipo (Fotos/Vídeos/Arquivos) ou pelo nome da pasta (Câmera, WhatsApp…), conforme o Ajuste
+            val porTipo = Prefs2.topicosPorTipo
+            fun nomeTopico(it: CloudItem): String {
+                if (porTipo) return Topics.tipoDe(it.mime, it.name)
+                var f = it.folder
+                // o documento-original de uma foto vai para a mesma pasta da foto
+                if (f == ORIGINALS_FOLDER) f = Db.visibleByHash(it.chatId, it.hash)?.folder ?: "Originais"
+                return f.ifBlank { "Outros" }.take(120)
+            }
 
             for ((chat, doChat) in itens.groupBy { it.chatId }) {
                 // no próprio grupo, só o que está fora do tópico certo
@@ -74,13 +83,13 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                         for ((i, m) in msgs.withIndex()) {
                             val item = lote[i]
                             val atual = ((m?.topicId as? TdApi.MessageTopicForum)?.forumTopicId) ?: 0
-                            if (m != null && atual != topico(Topics.tipoDe(item.mime, item.name))) fora += item
+                            if (m != null && atual != topico(nomeTopico(item))) fora += item
                         }
                         feito += lote.size - lote.count { l -> fora.any { it.msgId == l.msgId } }
                     }
                     fora
                 } else doChat
-                for ((tipo, doTipo) in pendentes.groupBy { Topics.tipoDe(it.mime, it.name) }) {
+                for ((tipo, doTipo) in pendentes.groupBy { nomeTopico(it) }) {
                     val alvo = topico(tipo)
                     for (lote in doTipo.sortedBy { it.msgId }.chunked(50)) {
                         if (isStopped) { OrganizarTopicos.estado.value = null; return Result.success() }
