@@ -78,52 +78,75 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 return it.folder.ifBlank { "Outros" }.take(120)
             }
 
-            for ((chat, doChat) in itens.groupBy { it.chatId }) {
-                // no próprio grupo, só o que está fora do tópico certo
-                val pendentes = if (chat == dest.id) {
-                    val fora = ArrayList<CloudItem>()
-                    for (lote in doChat.chunked(100)) {
-                        val msgs = runCatching { Td.send(TdApi.GetMessages(chat, lote.map { it.msgId }.toLongArray()), 30_000).messages }.getOrNull() ?: continue
-                        for ((i, m) in msgs.withIndex()) {
-                            val item = lote[i]
-                            val atual = ((m?.topicId as? TdApi.MessageTopicForum)?.forumTopicId) ?: 0
-                            if (m != null && atual != topico(nomeTopico(item))) fora += item
-                        }
-                        feito += lote.size - lote.count { l -> fora.any { it.msgId == l.msgId } }
-                    }
-                    fora
-                } else doChat
-                // na ordem em que foram enviados (do mais antigo ao mais novo), fotos e vídeos misturados (antes: todas as fotos e só depois os vídeos,
-                // então os vídeos ficavam para o fim e não andavam se a tarefa parasse no meio).
-                // Lotes = sequências seguidas do mesmo tópico (até 50 por vez).
-                val ordem = pendentes.sortedBy { it.msgId }
-                val lotes = ArrayList<Pair<String, List<CloudItem>>>()
-                for (it in ordem) {
-                    val t = nomeTopico(it)
-                    val u = lotes.lastOrNull()
-                    if (u != null && u.first == t && u.second.size < 100) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
+            // Mesmo conteúdo = mesma chave (foto e o documento-original dela são coisas diferentes)
+            fun chave(it: CloudItem) = (if (it.folder == ORIGINALS_FOLDER) "o:" else "v:") + it.hash.ifBlank { "${it.name}|${it.size}" }
+            var repetidasApagadas = 0
+            suspend fun apagar(chat: Long, ids: List<Long>) {
+                for (l in ids.chunked(100)) {
+                    runCatching { Td.send(TdApi.DeleteMessages(chat, l.toLongArray(), true), 30_000) }
+                    l.forEach { Db.deleteCloud(chat, it) }
                 }
-                for ((tipo, loteDesc) in lotes) {
-                    val alvo = topico(tipo)
-                    val lote = loteDesc.sortedBy { it.msgId }
-                    run {
-                        if (isStopped) { OrganizarTopicos.estado.value = null; return Result.success() }
-                        aviso("$tipo: ${feito + 1} a ${minOf(feito + lote.size, total)} de $total", feito, total)
-                        val ok = copiar(chat, dest.id, alvo, lote.map { it.msgId })
-                        val okIds = lote.map { it.msgId }.filterIndexed { i, _ -> ok.getOrNull(i) == true }
-                        if (okIds.isNotEmpty()) {
-                            runCatching { Td.send(TdApi.DeleteMessages(chat, okIds.toLongArray(), true), 30_000) }
-                            okIds.forEach { Db.deleteCloud(chat, it) }
-                        }
-                        movidos += okIds.size; falhas += lote.size - okIds.size; feito += lote.size
-                        porTopico[tipo] = (porTopico[tipo] ?: 0) + okIds.size
-                    }
+            }
+
+            // 1) No grupo: cada conteúdo fica UMA vez, no tópico certo. Repetidas (de rodadas antigas que copiaram de novo) são apagadas.
+            aviso("Conferindo o que já está no grupo…", 0, total)
+            val noGrupo = itens.filter { it.chatId == dest.id }
+            val topicoAtual = HashMap<Long, Int>()
+            for (lote in noGrupo.chunked(100)) {
+                val msgs = runCatching { Td.send(TdApi.GetMessages(dest.id, lote.map { it.msgId }.toLongArray()), 30_000).messages }.getOrNull() ?: continue
+                for ((i, m) in msgs.withIndex()) if (m != null) topicoAtual[lote[i].msgId] = (m.topicId as? TdApi.MessageTopicForum)?.forumTopicId ?: 0
+            }
+            // as cópias do tópico Putaria são de propósito (o original fica na pasta): não contam como repetidas
+            val putariaId = runCatching { Topics.list(dest.id).firstOrNull { it.name.equals(Putaria.TOPICO, true) }?.forumTopicId }.getOrNull() ?: -1
+            val noGrupoVivos = noGrupo.filter { it.msgId in topicoAtual && topicoAtual[it.msgId] != putariaId }
+            val jaNoGrupo = HashSet<String>()
+            val mover = ArrayList<CloudItem>()   // está no grupo, mas fora do tópico certo
+            val sobras = ArrayList<Long>()
+            for ((k, grupo) in noGrupoVivos.groupBy { chave(it) }) {
+                jaNoGrupo += k
+                val certo = topico(nomeTopico(grupo.first()))
+                val noLugar = grupo.firstOrNull { topicoAtual[it.msgId] == certo }
+                if (noLugar != null) sobras += grupo.filter { it !== noLugar }.map { it.msgId }
+                else { val fica = grupo.minByOrNull { it.msgId }!!; mover += fica; sobras += grupo.filter { it !== fica }.map { it.msgId } }
+            }
+            if (sobras.isNotEmpty()) { aviso("Apagando ${sobras.size} repetidas do grupo…", 0, total); apagar(dest.id, sobras); repetidasApagadas += sobras.size }
+
+            // 2) Fora do grupo (Mensagens Salvas, canal antigo): o que JÁ tem cópia no grupo só é apagado da origem (não copia de novo)
+            val deFora = itens.filter { it.chatId != dest.id }
+            for ((chat, doChat) in deFora.groupBy { it.chatId }) {
+                val jaTem = doChat.filter { chave(it) in jaNoGrupo }
+                if (jaTem.isNotEmpty()) { apagar(chat, jaTem.map { it.msgId }); feito += jaTem.size; movidos += jaTem.size }
+            }
+            val copiar = (mover + deFora.filter { chave(it) !in jaNoGrupo }.distinctBy { chave(it) }).sortedBy { it.msgId }
+            // repetidas fora do grupo (mesmo conteúdo 2x na origem): só a primeira é copiada; as outras saem depois que ela chegar
+            val repetidasFora = deFora.filter { chave(it) !in jaNoGrupo }.groupBy { chave(it) }.mapValues { (_, l) -> l.drop(1) }
+
+            // 3) Copia para o tópico certo, em lotes seguidos do mesmo tópico (até 30), na ordem de envio, fotos e vídeos juntos.
+            //    Só apaga a origem quando a cópia CHEGOU; se o Telegram demorar, a origem fica e a próxima rodada reconhece a cópia
+            //    (pela chave) e só apaga a origem — nunca copia duas vezes.
+            for ((chat, doChat) in copiar.groupBy { it.chatId }) {
+                val lotes = ArrayList<Pair<String, List<CloudItem>>>()
+                for (it in doChat) {
+                    val t = nomeTopico(it); val u = lotes.lastOrNull()
+                    if (u != null && u.first == t && u.second.size < 30) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
+                }
+                for ((tipo, lote) in lotes) {
+                    if (isStopped) { OrganizarTopicos.estado.value = null; return Result.success() }
+                    aviso("$tipo: ${feito + 1} a ${minOf(feito + lote.size, total)} de $total" + if (repetidasApagadas > 0) " • $repetidasApagadas repetidas apagadas" else "", feito, total)
+                    val ok = copiar(chat, dest.id, topico(tipo), lote.map { it.msgId })
+                    val chegou = lote.filterIndexed { i, _ -> ok.getOrNull(i) == true }
+                    val apagarIds = chegou.map { it.msgId } + chegou.flatMap { c -> repetidasFora[chave(c)].orEmpty().filter { it.chatId == chat }.map { it.msgId } }
+                    if (apagarIds.isNotEmpty()) apagar(chat, apagarIds)
+                    chegou.forEach { jaNoGrupo += chave(it) }
+                    movidos += chegou.size; falhas += lote.size - chegou.size; feito += lote.size
+                    porTopico[tipo] = (porTopico[tipo] ?: 0) + chegou.size
                 }
             }
             aviso("Atualizando a galeria…", total, total)
             runCatching { Repo.reconcileCloud(force = true) }
             OrganizarTopicos.estado.value = "Pronto: $movidos organizados (" + porTopico.entries.joinToString(", ") { "${it.key}: ${it.value}" } + ")" +
-                if (falhas > 0) " • $falhas não deram (ficaram onde estavam)" else ""
+                (if (repetidasApagadas > 0) " • $repetidasApagadas repetidas apagadas" else "") +
+                if (falhas > 0) " • $falhas ainda chegando no Telegram (rode de novo daqui a pouco: elas não são copiadas de novo)" else ""
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -150,7 +173,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                         async {
                             if (m == null) false
                             else if (m.sendingState == null) true
-                            else runCatching { kotlinx.coroutines.withTimeoutOrNull(180_000) { Td.awaitSend(m.id) }?.message != null }.getOrDefault(false)
+                            else runCatching { kotlinx.coroutines.withTimeoutOrNull(15 * 60_000L) { Td.awaitSend(m.id) }?.message != null }.getOrDefault(false)
                         }
                     }.map { it.await() }
                 }

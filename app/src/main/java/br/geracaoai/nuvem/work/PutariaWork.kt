@@ -78,6 +78,10 @@ class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
             det = Nudez(applicationContext)
             var achados = 0
             for ((i, v) in videos.withIndex()) {
+                // enquanto o "Organizar" estiver copiando, espera (os dois disputam o limite de envios do Telegram)
+                while (!isStopped && runCatching { WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(OrganizarTopicos.NOME).get().any { it.state == WorkInfo.State.RUNNING } }.getOrDefault(false)) {
+                    aviso("Esperando o Organizar terminar…", i, videos.size); kotlinx.coroutines.delay(30_000)
+                }
                 if (isStopped) { Putaria.estado.value = "Parado: $i de ${videos.size} analisados, $achados com putaria."; return Result.success() }
                 aviso("Analisando ${i + 1} de ${videos.size} • $achados com putaria • ${v.name}", i, videos.size)
                 val msg = runCatching { Repo.message(v) }.getOrNull() ?: continue
