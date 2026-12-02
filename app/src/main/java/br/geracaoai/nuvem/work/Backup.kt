@@ -529,8 +529,13 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 val missingOrig = ArrayList<Pair<LocalItem, String>>()
                 var sentInFolder = 0
 
+                // Modo "por tipo": cada pacote é dividido em fotos / vídeos / arquivos, cada parte no seu tópico.
+                suspend fun porTopico(c: List<Pair<LocalItem, String>>): List<Pair<List<Pair<LocalItem, String>>, Int>> =
+                    if (!Prefs2.topicosPorTipo) listOf(c to topicId)
+                    else c.groupBy { Topics.tipoDe(it.first.mime, it.first.name) }.map { (tipo, sub) -> sub to Topics.idFor(chat, tipo) }
+
                 suspend fun sendChunks(chunks: List<List<Pair<LocalItem, String>>>): Boolean {
-                    for (chunk in chunks) {
+                    for (chunk0 in chunks) for ((chunk, topicId) in porTopico(chunk0)) {
                         if (isStopped || Prefs2.backupPaused) return false
                         if (maybeYieldForTimeout(album, folderDone, folderTotal)) return false
                         coroutineContext.ensureActive()
@@ -651,7 +656,7 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                         val item = LocalItem(android.net.Uri.fromFile(staged), staged.absolutePath, f.name, staged.length(), f.mtime, f.mtime, g.label, "Android/data/", mime)
                         val h = Hash.quick(staged)
                         if (!Repo.alreadyOnCloud(h, item.size, item.name)) {
-                            val topic = Topics.idFor(main.id, g.label)
+                            val topic = Topics.idPara(main.id, g.label, mime, f.name)
                             Repo.uploadFile(staged.absolutePath, item.size, Repo.captionFor(item, g.label), null, { p ->
                                 partial = (f.size * p.coerceIn(0f, 1f)).toLong()
                                 report(i - 1, pfiles.size, "${g.label} • ${f.name}", (p * 100).toInt())

@@ -256,7 +256,7 @@ class MegaUploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
             val item = LocalItem(Uri.fromFile(f), f.absolutePath, name, f.length(), now, now, album, "MEGA/", mime)
             val hash = withContext(Dispatchers.IO) { Hash.quick(f) }
             if (!Repo.alreadyOnCloud(hash, item.size, name)) {
-                val topic = Topics.idFor(dest.id, album)
+                val topic = Topics.idPara(dest.id, album, mime, name, mega = true)
                 Repo.uploadFile(f.absolutePath, item.size, Repo.captionFor(item, album), null, { p ->
                     val pct = (p * 100).toInt()
                     MegaWeb.status.value = "Subindo $name pro Telegram • $pct%"

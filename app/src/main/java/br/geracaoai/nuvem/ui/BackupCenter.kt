@@ -443,6 +443,8 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                         SettingSwitch("Na hora", "Foto ou vídeo novo sobe logo que aparece.", instant) { instant = it; applyPrefs() }
                         SettingSwitch("Só no Wi-Fi", "Não gasta seus dados móveis.", wifi) { wifi = it; applyPrefs() }
                         SettingSwitch("Só carregando", "Espera o celular estar na tomada.", charging) { charging = it; applyPrefs() }
+                        var porTipo by remember { mutableStateOf(Prefs2.topicosPorTipo) }
+                        SettingSwitch("Tópicos por tipo", if (porTipo) "Grupo organizado em Fotos, Vídeos, MEGA e Arquivos." else "Um tópico para cada álbum do celular (Câmera, WhatsApp…).", porTipo) { porTipo = it; Prefs2.topicosPorTipo = it }
                     }
                 }
                 item(key = "adv") {

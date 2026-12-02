@@ -72,6 +72,8 @@ object Prefs2 {
     /** true = usuário apertou "Parar"; nada recomeça sozinho até "Retomar". */
     var backupPaused: Boolean get() = p.getBoolean("paused", false); set(v) = p.edit().putBoolean("paused", v).commit().let {}
     var watchedPaused: Boolean get() = p.getBoolean("wpaused", false); set(v) = p.edit().putBoolean("wpaused", v).commit().let {}
+    /** Tópicos por tipo (Fotos / Vídeos / MEGA / Arquivos) em vez de um tópico por álbum do celular. */
+    var topicosPorTipo: Boolean get() = p.getBoolean("topicos_tipo", true); set(v) = p.edit().putBoolean("topicos_tipo", v).apply()
     var watchedEnabled: Boolean get() = p.getBoolean("wenabled", false); set(v) = p.edit().putBoolean("wenabled", v).apply()
     var watchedTree: String get() = p.getString("wtree", "")!!; set(v) = p.edit().putString("wtree", v).apply()
     var iconsPurged: Boolean get() = p.getBoolean("icons_purged", false); set(v) = p.edit().putBoolean("icons_purged", v).apply()

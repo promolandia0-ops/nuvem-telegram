@@ -59,6 +59,15 @@ object Topics {
         } catch (_: Exception) { 0 }
     }
 
+    /** Nome do tópico do tipo do arquivo (modo "por tipo"). */
+    fun tipoDe(mime: String, name: String): String {
+        val m = mime.ifBlank { FileScan.mimeOf(name) }
+        return when { m.startsWith("image/") -> "Fotos"; m.startsWith("video/") -> "Vídeos"; else -> "Arquivos" }
+    }
+    /** Tópico de um arquivo: por tipo (Fotos/Vídeos/Arquivos; MEGA tem o seu) ou pelo álbum, conforme o Ajuste. */
+    suspend fun idPara(chat: Long, album: String, mime: String, name: String, mega: Boolean = false): Int =
+        idFor(chat, if (!Prefs2.topicosPorTipo) album else if (mega) "MEGA" else tipoDe(mime, name))
+
     suspend fun generalId(chat: Long): Int =
         try { list(chat).firstOrNull { it.isGeneral }?.forumTopicId ?: 0 } catch (_: Exception) { 0 }
 

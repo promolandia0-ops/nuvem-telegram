@@ -146,7 +146,7 @@ class MegaImportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
                     val item = LocalItem(Uri.fromFile(f), f.absolutePath, node.name, f.length(), node.ts * 1000, node.ts * 1000, album, "MEGA/" + if (path.isBlank()) "" else "$path/", mime)
                     val hash = withContext(Dispatchers.IO) { Hash.quick(f) }
                     if (!Repo.alreadyOnCloud(hash, item.size, item.name)) {
-                        val topic = Topics.idFor(dest.id, album)
+                        val topic = Topics.idPara(dest.id, album, mime, node.name, mega = true)
                         Repo.uploadFile(f.absolutePath, item.size, Repo.captionFor(item, album), null, { p ->
                             report(n, total, "Enviando ${node.name}", 50 + (p * 50).toInt())
                         }, mime, applicationContext.cacheDir, meta = Repo.metaOf(item, hash), chatId = dest.id, topicId = topic)
