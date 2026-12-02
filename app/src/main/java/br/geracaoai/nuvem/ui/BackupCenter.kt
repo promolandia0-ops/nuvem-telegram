@@ -456,6 +456,16 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                                 text = { Text((if (porTipo) "Cada foto, vídeo e arquivo que já está no Telegram (Mensagens Salvas, canal antigo, outros tópicos) é copiado para o tópico do tipo: Fotos, Vídeos ou Arquivos." else "Cada foto, vídeo e arquivo que já está no Telegram (Mensagens Salvas, canal antigo, outros tópicos) é copiado para o tópico com o nome da pasta de onde veio: Câmera, WhatsApp Images, Screenshots, MEGA…") + " A cópia é feita dentro do Telegram (não baixa nem gasta o celular) e, quando chega, a mensagem antiga é apagada para não ficar repetida. A pasta secreta não entra. Roda em segundo plano.") },
                                 confirmButton = { Button({ confirmaOrg = false; br.geracaoai.nuvem.work.OrganizarTopicos.iniciar(ctxOrg) }) { Text("Organizar") } },
                                 dismissButton = { TextButton({ confirmaOrg = false }) { Text("Cancelar") } })
+                            // Tópico "Putaria": cópia dos vídeos com nudez (o original fica no tópico dele)
+                            val put by br.geracaoai.nuvem.work.Putaria.estado.collectAsState()
+                            var confirmaPut by remember { mutableStateOf(false) }
+                            OutlinedButton({ confirmaPut = true }, Modifier.fillMaxWidth()) { Text("🔞 Achar putaria nos vídeos (tópico Putaria)") }
+                            put?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            if (confirmaPut) AlertDialog({ confirmaPut = false },
+                                title = { Text("Achar putaria nos vídeos?") },
+                                text = { Text("Analisa os vídeos que já estão na nuvem com o mesmo detector do Player Inteligente (8 quadros de cada vídeo, lidos direto do Telegram, sem baixar o vídeo inteiro). Os que tiverem parte íntima exposta ganham uma CÓPIA no tópico \"Putaria\"; o original continua no tópico dele. Vídeo já analisado não é analisado de novo. Roda em segundo plano (melhor no Wi-Fi).") },
+                                confirmButton = { Button({ confirmaPut = false; br.geracaoai.nuvem.work.Putaria.iniciar(ctxOrg) }) { Text("Procurar") } },
+                                dismissButton = { TextButton({ confirmaPut = false }) { Text("Cancelar") } })
                         }
                     }
                 }

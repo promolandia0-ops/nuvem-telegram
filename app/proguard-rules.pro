@@ -1,4 +1,5 @@
 -keep class org.drinkless.tdlib.** { *; }
+-keep class ai.onnxruntime.** { *; }
 -dontwarn org.drinkless.tdlib.**
 
 -keep class br.geracaoai.nuvem.shizuku.** { *; }

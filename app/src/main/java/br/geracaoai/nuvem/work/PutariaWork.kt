@@ -1,0 +1,124 @@
+package br.geracaoai.nuvem.work
+
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.media.MediaDataSource
+import android.media.MediaMetadataRetriever
+import androidx.core.app.NotificationCompat
+import androidx.work.*
+import br.geracaoai.nuvem.R
+import br.geracaoai.nuvem.data.*
+import br.geracaoai.nuvem.nudez.Nudez
+import br.geracaoai.nuvem.tg.Td
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.drinkless.tdlib.TdApi
+
+/**
+ * Acha os vídeos com putaria que já estão na nuvem e põe uma CÓPIA no tópico "Putaria" (o original fica onde está).
+ * Cada vídeo é lido direto do Telegram em pedaços (8 quadros espalhados pelo vídeo, sem baixar o vídeo inteiro) e
+ * analisado com o mesmo detector do Player Inteligente: 2+ quadros com parte íntima exposta = putaria.
+ * Vídeo já analisado não é analisado de novo.
+ */
+object Putaria {
+    const val NOME = "achar_putaria"
+    const val TOPICO = "Putaria"
+    val estado = MutableStateFlow<String?>(null)
+    fun iniciar(c: Context) {
+        WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<PutariaWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+        estado.value = "Começando…"
+    }
+    fun cancelar(c: Context) { WorkManager.getInstance(c).cancelUniqueWork(NOME); estado.value = "Parado." }
+    // vídeos já analisados (pelo conteúdo, não pela mensagem: continua valendo se a mensagem mudar de tópico)
+    fun visto(c: CloudItem) = Prefs.raw.getStringSet("putaria_vistos", emptySet())!!.contains(chave(c))
+    fun marcar(c: CloudItem) { val s = HashSet(Prefs.raw.getStringSet("putaria_vistos", emptySet())!!); s += chave(c); Prefs.raw.edit().putStringSet("putaria_vistos", s).apply() }
+    private fun chave(c: CloudItem) = c.hash.ifBlank { c.uniqueId.ifBlank { "${c.name}|${c.size}" } }
+}
+
+class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+    private fun info(t: String, f: Int, tot: Int) = ForegroundInfo(45, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Procurando putaria nos vídeos").setContentText(t)
+        .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(tot.coerceAtLeast(1), f, tot == 0).build(),
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    override suspend fun getForegroundInfo() = info("Preparando…", 0, 0)
+    private fun aviso(t: String, f: Int, tot: Int) { Putaria.estado.value = t; runCatching { setForegroundAsync(info(t, f, tot)) } }
+
+    /** Lê o vídeo direto do Telegram, só os pedaços que o leitor pedir. */
+    private class TdFonte(val fileId: Int, val tamanho: Long) : MediaDataSource() {
+        override fun getSize() = tamanho
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= tamanho) return -1
+            val n = minOf(size.toLong(), tamanho - position).toInt()
+            if (n <= 0) return 0
+            return runBlocking {
+                Td.send(TdApi.DownloadFile(fileId, 8, position, maxOf(n.toLong(), 2L shl 20), true), 120_000)
+                val d = Td.send(TdApi.ReadFilePart(fileId, position, n.toLong()), 30_000).data ?: ByteArray(0)
+                System.arraycopy(d, 0, buffer, offset, d.size); d.size
+            }
+        }
+        override fun close() {}
+    }
+
+    override suspend fun doWork(): Result {
+        runCatching { setForeground(info("Preparando…", 0, 0)) }
+        var det: Nudez? = null
+        try {
+            Td.init(applicationContext)
+            if (!Td.awaitReady(60_000)) { Putaria.estado.value = "Telegram não conectou. Tente de novo."; return Result.success() }
+            var dest = Repo.ensureDestination(); dest = Topics.ensureForum(dest)
+            if (!Topics.isGroup(dest)) { Putaria.estado.value = "O destino não é um grupo com tópicos."; return Result.success() }
+            val topico = Topics.idFor(dest.id, Putaria.TOPICO)
+            if (topico == 0) { Putaria.estado.value = "Não consegui criar o tópico Putaria."; return Result.success() }
+            val origens = Prefs.allKnownChats().filter { it != Prefs.secretChatId }
+            val videos = origens.flatMap { Db.allForIndex(it) }.filter { it.isVideo && it.folder != ORIGINALS_FOLDER }
+                .distinctBy { it.hash.ifBlank { "${it.chatId}:${it.msgId}" } }.filter { !Putaria.visto(it) }
+            if (videos.isEmpty()) { Putaria.estado.value = "Nenhum vídeo novo para analisar."; return Result.success() }
+            det = Nudez(applicationContext)
+            var achados = 0
+            for ((i, v) in videos.withIndex()) {
+                if (isStopped) { Putaria.estado.value = "Parado: $i de ${videos.size} analisados, $achados com putaria."; return Result.success() }
+                aviso("Analisando ${i + 1} de ${videos.size} • $achados com putaria • ${v.name}", i, videos.size)
+                val msg = runCatching { Repo.message(v) }.getOrNull() ?: continue
+                val f = Repo.fileOf(msg) ?: continue
+                val tam = maxOf(f.size, f.expectedSize).toLong()
+                if (tam <= 0) continue
+                var expostos = 0
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(TdFonte(f.id, tam))
+                    val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (dur > 0) for (k in 0 until 8) {
+                        val t = dur * (2 * k + 1) / 16   // 8 pontos espalhados pelo vídeo
+                        val bmp = runCatching { mmr.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640) }.getOrNull() ?: continue
+                        try { if (det.exposto(bmp)) expostos++ } finally { bmp.recycle() }
+                        if (expostos >= 2) break
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { mmr.release() }
+                    // o pedaço baixado só para analisar sai do celular
+                    runCatching { Td.send(TdApi.DeleteFile(f.id), 15_000) }
+                }
+                if (expostos >= 2) {
+                    // CÓPIA no tópico Putaria (o original fica no tópico dele); sem legenda para não duplicar na galeria do app
+                    val ok = runCatching {
+                        val r = Td.send(TdApi.ForwardMessages().apply {
+                            chatId = dest.id; topicId = Topics.topic(topico); fromChatId = v.chatId; messageIds = longArrayOf(v.msgId)
+                            options = TdApi.MessageSendOptions().apply { disableNotification = true }
+                            sendCopy = true; removeCaption = true
+                        }, 60_000)
+                        r.messages.firstOrNull() != null
+                    }.getOrDefault(false)
+                    if (ok) achados++
+                }
+                Putaria.marcar(v)
+            }
+            Putaria.estado.value = "Pronto: ${videos.size} vídeos analisados, $achados copiados para o tópico Putaria."
+            return Result.success()
+        } catch (e: Exception) {
+            Putaria.estado.value = "Parou: ${e.message ?: "erro"}. Toque de novo para continuar de onde parou."
+            return Result.success()
+        } finally { runCatching { det?.close() } }
+    }
+}
