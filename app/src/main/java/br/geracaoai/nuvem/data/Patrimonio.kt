@@ -121,14 +121,13 @@ object Patrimonio {
     /** Todas as fotos e vídeos do celular, com a assinatura visual (calculada uma vez e guardada). */
     suspend fun lerCelular(c: Context, aviso: (String) -> Unit): List<FotoCel> = withContext(Dispatchers.IO) {
         val coll = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        val F = MediaStore.Files.FileColumns
-        val proj = arrayOf(F._ID, F.DATA, F.DISPLAY_NAME, F.SIZE, MediaStore.MediaColumns.DATE_TAKEN, F.DATE_MODIFIED, F.BUCKET_DISPLAY_NAME,
-            F.MIME_TYPE, F.MEDIA_TYPE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.ORIENTATION)
-        val sel = "${F.MEDIA_TYPE} IN (${F.MEDIA_TYPE_IMAGE},${F.MEDIA_TYPE_VIDEO})"
+        val proj = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATA, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MIME_TYPE, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.ORIENTATION)
+        val sel = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE},${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
         val lista = ArrayList<FotoCel>()
         c.contentResolver.query(coll, proj, sel, null, "${MediaStore.MediaColumns.DATE_TAKEN} DESC")?.use { k ->
             while (k.moveToNext()) {
-                val video = k.getInt(8) == F.MEDIA_TYPE_VIDEO
+                val video = k.getInt(8) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                 val id = k.getLong(0)
                 val base = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
                 var w = k.getInt(9); var h = k.getInt(10)
