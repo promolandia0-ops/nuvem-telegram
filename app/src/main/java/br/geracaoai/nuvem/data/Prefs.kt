@@ -28,7 +28,8 @@ object Prefs {
     var lastError: String get() = p.getString("err", "")!!; set(v) = p.edit().putString("err", v).apply()
     var lastBackup: Long get() = p.getLong("last", 0); set(v) = p.edit().putLong("last", v).apply()
     /** Envia a foto (pra ver no Telegram) e também o arquivo original como documento. */
-    var originalPhotos: Boolean get() = p.getBoolean("orig_photos", true); set(v) = p.edit().putBoolean("orig_photos", v).apply()
+    /** Cópia extra de cada foto como documento: DESLIGADA (o grupo mostrava as fotos como arquivo JPG/WEBP). Chave nova = volta a desligado. */
+    var originalPhotos: Boolean get() = p.getBoolean("orig_photos3", false); set(v) = p.edit().putBoolean("orig_photos3", v).apply()
     var indexMsgId: Long get() = p.getLong("index_msg", 0); set(v) = p.edit().putLong("index_msg", v).apply()
     var legacyChatId: Long get() = p.getLong("legacy_chat", 0); set(v) = p.edit().putLong("legacy_chat", v).apply()
     var smartSort: Boolean get() = p.getBoolean("smart_sort", true); set(v) = p.edit().putBoolean("smart_sort", v).apply()
@@ -73,7 +74,8 @@ object Prefs2 {
     var backupPaused: Boolean get() = p.getBoolean("paused", false); set(v) = p.edit().putBoolean("paused", v).commit().let {}
     var watchedPaused: Boolean get() = p.getBoolean("wpaused", false); set(v) = p.edit().putBoolean("wpaused", v).commit().let {}
     /** Tópicos por tipo (Fotos / Vídeos / MEGA / Arquivos) em vez de um tópico por álbum do celular. */
-    var topicosPorTipo: Boolean get() = p.getBoolean("topicos_tipo2", false); set(v) = p.edit().putBoolean("topicos_tipo2", v).apply()
+    /** Não existe mais tópico Fotos/Vídeos: cada coisa vai para o tópico da pasta dela. */
+    var topicosPorTipo: Boolean get() = false; set(@Suppress("UNUSED_PARAMETER") v) {}
     var watchedEnabled: Boolean get() = p.getBoolean("wenabled", false); set(v) = p.edit().putBoolean("wenabled", v).apply()
     var watchedTree: String get() = p.getString("wtree", "")!!; set(v) = p.edit().putString("wtree", v).apply()
     var iconsPurged: Boolean get() = p.getBoolean("icons_purged", false); set(v) = p.edit().putBoolean("icons_purged", v).apply()

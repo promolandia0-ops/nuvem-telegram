@@ -38,6 +38,12 @@ object Topics {
         val j = JSONObject(); m.forEach { (k, v) -> if (v != 0) j.put(k, v) }; Prefs.topicMap = j.toString()
     }
 
+    /** Tira o tópico do cache (depois de apagado no Telegram). */
+    fun esquecer(chat: Long, name: String) {
+        val m = cache(); if (m.remove("$chat|${name.ifBlank { "Outros" }}") != null) save(m)
+        m.entries.removeAll { it.key.equals("$chat|$name", true) }; save(m)
+    }
+
     suspend fun idFor(chat: Long, name: String): Int {
         val key = name.ifBlank { "Outros" }
         if (chat == 0L) return 0

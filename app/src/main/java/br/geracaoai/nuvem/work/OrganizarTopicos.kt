@@ -2,6 +2,9 @@ package br.geracaoai.nuvem.work
 
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import br.geracaoai.nuvem.R
@@ -9,19 +12,23 @@ import br.geracaoai.nuvem.data.*
 import br.geracaoai.nuvem.tg.Td
 import br.geracaoai.nuvem.tg.TdException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
+import java.io.File
+import java.io.FileOutputStream
 
 /**
- * Organiza o que JÁ está na nuvem: copia cada foto/vídeo/arquivo (de Mensagens Salvas, do canal antigo e de
- * outros tópicos) para o tópico certo do grupo (Fotos / Vídeos / Arquivos), DENTRO do Telegram — nada é baixado
- * nem enviado de novo pelo celular. Só depois que a cópia chega, apaga a mensagem antiga (não fica repetido).
- * A pasta secreta não entra.
+ * Deixa o grupo do jeito certo: cada foto e vídeo no tópico da PASTA de onde veio (Câmera, WhatsApp, Pamela…),
+ * em álbuns de 10, como foto "aberta" (documento de imagem vira foto). Também traz o que está em Mensagens Salvas
+ * e no canal antigo. Reenvia pelo próprio Telegram (sem subir de novo); só documento de imagem é baixado para
+ * virar foto. A mensagem antiga só é apagada depois que a nova CHEGOU.
  */
 object OrganizarTopicos {
     const val NOME = "organizar_topicos"
-    /** Andamento para a tela: null = parado. */
     val estado = MutableStateFlow<String?>(null)
 
     fun iniciar(c: Context) {
@@ -35,155 +42,251 @@ object OrganizarTopicos {
 
 class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     private fun info(t: String, feito: Int, total: Int) = ForegroundInfo(44, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Organizando a nuvem nos tópicos").setContentText(t)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Organizando o grupo").setContentText(t)
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(total.coerceAtLeast(1), feito, total == 0).build(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
     override suspend fun getForegroundInfo() = info("Preparando…", 0, 0)
 
-    private fun aviso(t: String, feito: Int, total: Int) {
+    private var ultimoAviso = 0L
+    private fun aviso(t: String, feito: Int = 0, total: Int = 0) {
         OrganizarTopicos.estado.value = t
-        runCatching { setForegroundAsync(info(t, feito, total)) }
+        val agora = System.currentTimeMillis()
+        if (agora - ultimoAviso > 800) { ultimoAviso = agora; runCatching { setForegroundAsync(info(t, feito, total)) } }
     }
 
     override suspend fun doWork(): Result {
         runCatching { setForeground(info("Preparando…", 0, 0)) }
-        // mantém o celular e o Wi-Fi acordados enquanto organiza (antes: saía do app / apagava a tela e parava)
         val keep = KeepAlive(applicationContext).also { it.acquire() }
         try {
             Td.init(applicationContext)
             if (!Td.awaitReady(60_000)) { OrganizarTopicos.estado.value = "Telegram não conectou. Tente de novo."; return Result.success() }
-            aviso("Abrindo o grupo…", 0, 0)
-            var dest = Repo.ensureDestination()
-            dest = Topics.ensureForum(dest)
-            if (!Topics.isGroup(dest)) { OrganizarTopicos.estado.value = "O destino não é um grupo com tópicos. Escolha o grupo em Ajustes."; return Result.success() }
-            aviso("Lendo o que já está na nuvem…", 0, 0)
-            runCatching { Repo.reconcileCloud(force = true) }
-            val origens = Prefs.allKnownChats().filter { it != Prefs.secretChatId }
-            // tudo, inclusive os vídeos "assistidos no Telegram" (no modo por tipo vão para Vídeos)
-            val itens = origens.flatMap { Db.allForIndex(it) }
-            if (itens.isEmpty()) { OrganizarTopicos.estado.value = "Nada para organizar."; return Result.success() }
-            val total = itens.size
-            var feito = 0; var movidos = 0; var falhas = 0
-            val porTopico = LinkedHashMap<String, Int>()
-            // tópico de cada tipo (cria se ainda não existir)
-            val topicos = HashMap<String, Int>()
-            suspend fun topico(tipo: String) = topicos.getOrPut(tipo) { Topics.idFor(dest.id, tipo) }
-            // nome do tópico: por tipo (Fotos/Vídeos/Arquivos) ou pelo nome da pasta (Câmera, WhatsApp…), conforme o Ajuste
-            val porTipo = Prefs2.topicosPorTipo
-            fun nomeTopico(it: CloudItem): String {
-                if (porTipo) return if (it.folder == ORIGINALS_FOLDER) Topics.ORIGINAIS else Topics.tipoDe(it.mime, it.name)
-                // o documento-original (qualidade máxima) de cada foto vai para o tópico dos originais: a pasta mostra a foto uma vez só
-                if (it.folder == ORIGINALS_FOLDER) return Topics.ORIGINAIS
-                return it.folder.ifBlank { "Outros" }.take(120)
+            val res = Patrimonio.ultimo?.takeIf { System.currentTimeMillis() - it.quando < 20 * 60_000L }
+                ?: Patrimonio.analisar(applicationContext) { aviso(it) }
+            val dest = res.dest
+            var mover = res.nuvem.filter { Patrimonio.precisaMover(it, res.pasta[it.chat to it.msg] ?: "Outros", dest, res.topicos, res.soltas) }
+            // o que está fora do grupo (Mensagens Salvas, canal antigo) e JÁ tem igual no grupo: só apaga a de fora (não duplica)
+            val noGrupo = HashSet<String>()
+            for (p in res.nuvem) if (p.chat == dest) {
+                if (p.uniq.isNotBlank()) noGrupo += "u:" + p.uniq
+                Db.getCloud(p.chat, p.msg)?.hash?.takeIf { it.isNotBlank() }?.let { noGrupo += "h:$it" }
             }
-
-            // Mesmo conteúdo = mesma chave (foto e o documento-original dela são coisas diferentes)
-            fun chave(it: CloudItem) = (if (it.folder == ORIGINALS_FOLDER) "o:" else "v:") + it.hash.ifBlank { "${it.name}|${it.size}" }
-            var repetidasApagadas = 0
-            suspend fun apagar(chat: Long, ids: List<Long>) {
-                for (l in ids.chunked(100)) {
-                    runCatching { Td.send(TdApi.DeleteMessages(chat, l.toLongArray(), true), 30_000) }
-                    l.forEach { Db.deleteCloud(chat, it) }
+            val jaTem = mover.filter { p -> p.chat != dest && (("u:" + p.uniq) in noGrupo ||
+                Db.getCloud(p.chat, p.msg)?.hash?.takeIf { it.isNotBlank() }?.let { "h:$it" in noGrupo } == true) }
+            if (jaTem.isNotEmpty()) {
+                aviso("Tirando ${jaTem.size} cópias de fora que já estão no grupo…")
+                for ((chat, l) in jaTem.groupBy { it.chat }) for (lote in l.chunked(100)) {
+                    runCatching { Td.send(TdApi.DeleteMessages(chat, lote.map { it.msg }.toLongArray(), true), 30_000) }
+                        .onSuccess { Db.transaction { lote.forEach { Db.deleteCloud(it.chat, it.msg) } } }
+                }
+                val fora = jaTem.map { it.chat to it.msg }.toHashSet()
+                mover = mover.filter { (it.chat to it.msg) !in fora }
+            }
+            if (mover.isEmpty()) {
+                apagarTopicosVazios(dest)
+                OrganizarTopicos.estado.value = "Tudo já está no lugar certo ✓"; return Result.success()
+            }
+            val total = mover.size
+            var feito = 0; var ok = 0; var falhou = 0
+            val porPasta = mover.groupBy { res.pasta[it.chat to it.msg] ?: "Outros" }
+            for ((pasta, itens) in porPasta.entries.sortedBy { it.key.lowercase() }) {
+                val topico = Topics.idFor(dest, pasta)
+                val ordem = itens.sortedBy { Db.getCloud(it.chat, it.msg)?.taken?.takeIf { t -> t > 0 } ?: (it.data * 1000L) }
+                val midia = ordem.filter { it.tipo == Peca.FOTO || it.tipo == Peca.VIDEO || it.tipo == Peca.DOC_IMAGEM }
+                val docs = ordem.filter { it.tipo == Peca.DOC || it.tipo == Peca.DOC_VIDEO }
+                for (lote in midia.chunked(10)) {
+                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok organizados"; return Result.success() }
+                    aviso("$pasta: ${feito + 1}–${feito + lote.size} de $total (álbum de ${lote.size})", feito, total)
+                    val novos = enviarAlbum(dest, topico, pasta, lote)
+                    ok += concluir(lote, novos, pasta); falhou += lote.size - novos.count { it != null }; feito += lote.size
+                }
+                for (lote in docs.chunked(10)) {
+                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok organizados"; return Result.success() }
+                    aviso("$pasta: arquivos ${feito + 1}–${feito + lote.size} de $total", feito, total)
+                    val novos = copiarDocs(dest, topico, lote)
+                    ok += concluir(lote, novos, pasta); falhou += lote.size - novos.count { it != null }; feito += lote.size
                 }
             }
-
-            // 1) No grupo: cada conteúdo fica UMA vez, no tópico certo. Repetidas (de rodadas antigas que copiaram de novo) são apagadas.
-            aviso("Conferindo o que já está no grupo…", 0, total)
-            val noGrupo = itens.filter { it.chatId == dest.id }
-            val topicoAtual = HashMap<Long, Int>()
-            for (lote in noGrupo.chunked(100)) {
-                val msgs = runCatching { Td.send(TdApi.GetMessages(dest.id, lote.map { it.msgId }.toLongArray()), 30_000).messages }.getOrNull() ?: continue
-                for ((i, m) in msgs.withIndex()) if (m != null) topicoAtual[lote[i].msgId] = (m.topicId as? TdApi.MessageTopicForum)?.forumTopicId ?: 0
-            }
-            // as cópias do tópico Putaria são de propósito (o original fica na pasta): não contam como repetidas
-            val putariaId = runCatching { Topics.list(dest.id).firstOrNull { it.name.equals(Putaria.TOPICO, true) }?.forumTopicId }.getOrNull() ?: -1
-            val noGrupoVivos = noGrupo.filter { it.msgId in topicoAtual && topicoAtual[it.msgId] != putariaId }
-            val jaNoGrupo = HashSet<String>()
-            val mover = ArrayList<CloudItem>()   // está no grupo, mas fora do tópico certo
-            val sobras = ArrayList<Long>()
-            for ((k, grupo) in noGrupoVivos.groupBy { chave(it) }) {
-                jaNoGrupo += k
-                val certo = topico(nomeTopico(grupo.first()))
-                val noLugar = grupo.firstOrNull { topicoAtual[it.msgId] == certo }
-                if (noLugar != null) sobras += grupo.filter { it !== noLugar }.map { it.msgId }
-                else { val fica = grupo.minByOrNull { it.msgId }!!; mover += fica; sobras += grupo.filter { it !== fica }.map { it.msgId } }
-            }
-            if (sobras.isNotEmpty()) { aviso("Apagando ${sobras.size} repetidas do grupo…", 0, total); apagar(dest.id, sobras); repetidasApagadas += sobras.size }
-
-            // 2) Fora do grupo (Mensagens Salvas, canal antigo): o que JÁ tem cópia no grupo só é apagado da origem (não copia de novo)
-            val deFora = itens.filter { it.chatId != dest.id }
-            for ((chat, doChat) in deFora.groupBy { it.chatId }) {
-                val jaTem = doChat.filter { chave(it) in jaNoGrupo }
-                if (jaTem.isNotEmpty()) { apagar(chat, jaTem.map { it.msgId }); feito += jaTem.size; movidos += jaTem.size }
-            }
-            val copiar = (mover + deFora.filter { chave(it) !in jaNoGrupo }.distinctBy { chave(it) }).sortedBy { it.msgId }
-            // repetidas fora do grupo (mesmo conteúdo 2x na origem): só a primeira é copiada; as outras saem depois que ela chegar
-            val repetidasFora = deFora.filter { chave(it) !in jaNoGrupo }.groupBy { chave(it) }.mapValues { (_, l) -> l.drop(1) }
-
-            // 3) Copia para o tópico certo, em lotes seguidos do mesmo tópico (até 30), na ordem de envio, fotos e vídeos juntos.
-            //    Só apaga a origem quando a cópia CHEGOU; se o Telegram demorar, a origem fica e a próxima rodada reconhece a cópia
-            //    (pela chave) e só apaga a origem — nunca copia duas vezes.
-            for ((chat, doChat) in copiar.groupBy { it.chatId }) {
-                val lotes = ArrayList<Pair<String, List<CloudItem>>>()
-                for (it in doChat) {
-                    val t = nomeTopico(it); val u = lotes.lastOrNull()
-                    if (u != null && u.first == t && u.second.size < 30) lotes[lotes.size - 1] = t to (u.second + it) else lotes += t to listOf(it)
-                }
-                for ((tipo, lote) in lotes) {
-                    if (isStopped) { OrganizarTopicos.estado.value = null; return Result.success() }
-                    aviso("$tipo: ${feito + 1} a ${minOf(feito + lote.size, total)} de $total" + if (repetidasApagadas > 0) " • $repetidasApagadas repetidas apagadas" else "", feito, total)
-                    val ok = copiar(chat, dest.id, topico(tipo), lote.map { it.msgId })
-                    val chegou = lote.filterIndexed { i, _ -> ok.getOrNull(i) == true }
-                    val apagarIds = chegou.map { it.msgId } + chegou.flatMap { c -> repetidasFora[chave(c)].orEmpty().filter { it.chatId == chat }.map { it.msgId } }
-                    if (apagarIds.isNotEmpty()) apagar(chat, apagarIds)
-                    chegou.forEach { jaNoGrupo += chave(it) }
-                    movidos += chegou.size; falhas += lote.size - chegou.size; feito += lote.size
-                    porTopico[tipo] = (porTopico[tipo] ?: 0) + chegou.size
-                }
-            }
-            aviso("Atualizando a galeria…", total, total)
-            runCatching { Repo.reconcileCloud(force = true) }
-            OrganizarTopicos.estado.value = "Pronto: $movidos organizados (" + porTopico.entries.joinToString(", ") { "${it.key}: ${it.value}" } + ")" +
-                (if (repetidasApagadas > 0) " • $repetidasApagadas repetidas apagadas" else "") +
-                if (falhas > 0) " • $falhas ainda chegando no Telegram (rode de novo daqui a pouco: elas não são copiadas de novo)" else ""
+            aviso("Salvando o índice e tirando tópicos vazios…", total, total)
+            runCatching { Repo.pushIndex(dest) }
+            Patrimonio.ultimo = null
+            apagarTopicosVazios(dest)
+            OrganizarTopicos.estado.value = "Pronto: $ok organizados em álbuns de 10 por pasta" +
+                if (falhou > 0) " • $falhou ficaram para depois (toque em Organizar de novo: não repete)" else ""
             return Result.success()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
-            // falha no meio (rede, Telegram): continua sozinho daqui a 1 minuto, de onde parou
             OrganizarTopicos.estado.value = "Pausa: ${e.message ?: "erro"}. Continua sozinho em 1 min."
             return Result.retry()
         } finally { keep.release() }
     }
 
-    /** Copia as mensagens para o tópico (dentro do Telegram) e espera cada cópia chegar. true = chegou. */
-    private suspend fun copiar(de: Long, para: Long, topico: Int, ids: List<Long>): List<Boolean> {
+    /** Conteúdo novo: foto/vídeo pelo arquivo que já está no Telegram; documento de imagem vira foto. */
+    private suspend fun conteudo(p: Peca, legenda: String): TdApi.InputMessageContent? {
+        val m = runCatching { Td.send(TdApi.GetMessage(p.chat, p.msg), 20_000) }.getOrNull() ?: return null
+        val cap = TdApi.FormattedText(legenda, emptyArray())
+        return when (val c = m.content) {
+            is TdApi.MessagePhoto -> {
+                val g = Repo.largestPhoto(c.photo) ?: return null
+                val rid = g.photo.remote.id.ifBlank { return null }
+                TdApi.InputMessagePhoto().apply {
+                    photo = TdApi.InputPhoto().apply { photo = TdApi.InputFileRemote(rid); width = g.width; height = g.height }; caption = cap
+                }
+            }
+            is TdApi.MessageVideo -> {
+                val rid = c.video.video.remote.id.ifBlank { return null }
+                TdApi.InputMessageVideo().apply {
+                    video = TdApi.InputVideo().apply {
+                        video = TdApi.InputFileRemote(rid); duration = c.video.duration; width = c.video.width; height = c.video.height
+                        supportsStreaming = c.video.supportsStreaming
+                    }
+                    caption = cap
+                }
+            }
+            is TdApi.MessageDocument -> {
+                val f = c.document.document
+                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 8, 0, 0, true), 300_000) }.getOrNull() ?: return null
+                if (!baixado.local.isDownloadingCompleted || baixado.local.path.isBlank()) return null
+                val jpg = paraJpeg(baixado.local.path, p.msg) ?: return null
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(jpg.path, o)
+                TdApi.InputMessagePhoto().apply {
+                    photo = TdApi.InputPhoto().apply { photo = TdApi.InputFileLocal(jpg.path); width = o.outWidth; height = o.outHeight }; caption = cap
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Documento de imagem → JPEG (até 2560 px, o máximo que o Telegram guarda numa foto), girado certo. */
+    private fun paraJpeg(src: String, id: Long): File? = runCatching {
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(src, b)
+        if (b.outWidth <= 0) return null
+        var amostra = 1
+        while (maxOf(b.outWidth, b.outHeight) / (amostra * 2) >= 2560) amostra *= 2
+        var bmp = BitmapFactory.decodeFile(src, BitmapFactory.Options().apply { inSampleSize = amostra }) ?: return null
+        val graus = runCatching {
+            when (android.media.ExifInterface(src).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }
+        }.getOrDefault(0)
+        val lado = maxOf(bmp.width, bmp.height)
+        if (graus != 0 || lado > 2560) {
+            val mt = Matrix(); if (lado > 2560) { val s = 2560f / lado; mt.postScale(s, s) }; if (graus != 0) mt.postRotate(graus.toFloat())
+            val n = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mt, true); if (n !== bmp) bmp.recycle(); bmp = n
+        }
+        val dir = File(applicationContext.cacheDir, "organizar").apply { mkdirs() }
+        val out = File(dir, "f_$id.jpg")
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 93, it) }
+        bmp.recycle()
+        out
+    }.getOrNull()
+
+    private suspend fun esperarTodas(tmps: List<TdApi.Message?>): List<TdApi.Message?> = coroutineScope {
+        tmps.map { t ->
+            async {
+                when {
+                    t == null -> null
+                    t.sendingState == null -> t
+                    else -> withTimeoutOrNull(15 * 60_000L) { Td.awaitSend(t.id) }?.message
+                }
+            }
+        }.awaitAll()
+    }
+
+    /** Manda o álbum (até 10) no tópico; devolve a mensagem nova de cada item (null = não foi). */
+    private suspend fun enviarAlbum(dest: Long, topico: Int, pasta: String, lote: List<Peca>): List<TdApi.Message?> {
+        val taken = Db.getCloud(lote[0].chat, lote[0].msg)?.taken?.takeIf { it > 0 } ?: (lote[0].data * 1000L)
+        val legenda = Classify.shortCaption(taken, pasta)
+        val conts = ArrayList<TdApi.InputMessageContent?>()
+        for (p in lote) conts += conteudo(p, if (conts.none { it != null }) legenda else "")
+        val validos = lote.indices.filter { conts[it] != null }
+        val out = MutableList<TdApi.Message?>(lote.size) { null }
+        if (validos.isEmpty()) return out
         var tentativa = 0
         while (true) {
             try {
-                val r = Td.send(TdApi.ForwardMessages().apply {
-                    chatId = para; topicId = Topics.topic(topico); fromChatId = de; messageIds = ids.toLongArray()
+                val tmps: List<TdApi.Message?> = if (validos.size == 1) listOf(Td.send(TdApi.SendMessage().apply {
+                    chatId = dest; topicId = Topics.topic(topico); inputMessageContent = conts[validos[0]]
                     options = TdApi.MessageSendOptions().apply { disableNotification = true }
-                    sendCopy = true; removeCaption = false
-                }, 60_000)
-                // espera todas as cópias do lote ao mesmo tempo (antes uma por uma)
-                return kotlinx.coroutines.coroutineScope {
-                    r.messages.map { m ->
-                        async {
-                            if (m == null) false
-                            else if (m.sendingState == null) true
-                            else runCatching { kotlinx.coroutines.withTimeoutOrNull(15 * 60_000L) { Td.awaitSend(m.id) }?.message != null }.getOrDefault(false)
-                        }
-                    }.map { it.await() }
-                }
+                }, 60_000))
+                else Td.send(TdApi.SendMessageAlbum().apply {
+                    chatId = dest; topicId = Topics.topic(topico); inputMessageContents = validos.map { conts[it]!! }.toTypedArray()
+                    options = TdApi.MessageSendOptions().apply { disableNotification = true }
+                }, 90_000).messages.toList()
+                val chegaram = esperarTodas(tmps)
+                validos.forEachIndexed { k, i -> out[i] = chegaram.getOrNull(k) }
+                return out
             } catch (e: TdException) {
-                // limite do Telegram: espera o que ele pedir e tenta de novo
-                val espera = Regex("""retry after (\d+)""", RegexOption.IGNORE_CASE).find(e.message ?: "")?.groupValues?.get(1)?.toLongOrNull()
-                if ((e.code == 429 || espera != null) && tentativa++ < 5) { aviso("O Telegram pediu uma pausa de ${espera ?: 30} s…", 0, 0); delay(((espera ?: 30) + 1) * 1000); continue }
+                val s = Patrimonio.esperaFlood(e)
+                if (s != null && tentativa++ < 8) { aviso("O Telegram pediu uma pausa de $s s…"); delay((s + 1) * 1000L); continue }
                 if (tentativa++ < 2) { delay(3000); continue }
-                return ids.map { false }
+                return out
             }
+        }
+    }
+
+    /** Arquivos que não são foto (PDF, vídeo em arquivo…): copia como estão para o tópico certo. */
+    private suspend fun copiarDocs(dest: Long, topico: Int, lote: List<Peca>): List<TdApi.Message?> {
+        val out = MutableList<TdApi.Message?>(lote.size) { null }
+        for ((chat, doChat) in lote.withIndex().groupBy { it.value.chat }) {
+            var tentativa = 0
+            while (true) {
+                try {
+                    val r = Td.send(TdApi.ForwardMessages().apply {
+                        chatId = dest; topicId = Topics.topic(topico); fromChatId = chat; messageIds = doChat.map { it.value.msg }.toLongArray()
+                        options = TdApi.MessageSendOptions().apply { disableNotification = true }; sendCopy = true; removeCaption = false
+                    }, 60_000)
+                    val ms = esperarTodas(r.messages.toList())
+                    doChat.forEachIndexed { k, iv -> out[iv.index] = ms.getOrNull(k) }
+                    break
+                } catch (e: TdException) {
+                    val s = Patrimonio.esperaFlood(e)
+                    if (s != null && tentativa++ < 8) { aviso("O Telegram pediu uma pausa de $s s…"); delay((s + 1) * 1000L); continue }
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /** O que chegou: a mensagem nova herda os dados (pasta, hash, data) e a antiga é apagada. Devolve quantos. */
+    private suspend fun concluir(lote: List<Peca>, novos: List<TdApi.Message?>, pasta: String): Int {
+        var n = 0
+        val apagar = HashMap<Long, MutableList<Long>>()
+        Db.transaction {
+            lote.forEachIndexed { i, p ->
+                val novo = novos.getOrNull(i) ?: return@forEachIndexed
+                val antigo = Db.getCloud(p.chat, p.msg)
+                val r = Repo.remoteOf(novo)
+                Db.deleteCloud(p.chat, p.msg)
+                if (antigo != null) Db.putCloud(antigo.copy(msgId = novo.id, chatId = novo.chatId,
+                    mime = if (p.tipo == Peca.DOC_IMAGEM) "image/jpeg" else antigo.mime,
+                    folder = pasta,
+                    mini = r?.mini ?: antigo.mini, uniqueId = r?.uniqueId ?: antigo.uniqueId))
+                else Repo.toCloud(novo)?.let { Db.putCloud(it.copy(folder = pasta)) }
+                apagar.getOrPut(p.chat) { ArrayList() } += p.msg
+                n++
+            }
+        }
+        for ((chat, ids) in apagar) {
+            var t = 0
+            while (true) {
+                try { Td.send(TdApi.DeleteMessages(chat, ids.toLongArray(), true), 30_000); break }
+                catch (e: TdException) { val s = Patrimonio.esperaFlood(e); if (s != null && t++ < 5) { delay((s + 1) * 1000L); continue }; break }
+            }
+        }
+        File(applicationContext.cacheDir, "organizar").listFiles()?.forEach { it.delete() }
+        Db.bump()
+        return n
+    }
+
+    /** Tópicos que ficaram vazios (Fotos, Vídeos, pastas que esvaziaram) saem do grupo. Geral, Putaria e Originais ficam. */
+    private suspend fun apagarTopicosVazios(dest: Long) {
+        val tops = runCatching { Topics.list(dest) }.getOrDefault(emptyList())
+        for (t in tops) {
+            if (t.isGeneral || t.name.equals(Patrimonio.PUTARIA, true) || t.name == Topics.ORIGINAIS) continue
+            val h = runCatching { Td.send(TdApi.GetForumTopicHistory(dest, t.forumTopicId, 0, 0, 5), 20_000) }.getOrNull() ?: continue
+            val temConteudo = (h.messages ?: emptyArray()).any { it.content !is TdApi.MessageForumTopicCreated && it.content !is TdApi.MessageForumTopicEdited }
+            if (temConteudo) continue
+            runCatching { Td.send(TdApi.DeleteForumTopic(dest, t.forumTopicId), 20_000) }.onSuccess { Topics.esquecer(dest, t.name) }
         }
     }
 }

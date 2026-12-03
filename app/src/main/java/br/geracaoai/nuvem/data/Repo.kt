@@ -582,6 +582,12 @@ object Repo {
                             return@forEachIndexed
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) { if (isCancel(e) || Prefs2.backupPaused) throw e }
+                        // ainda como FOTO, menor (nunca como documento: no grupo vira arquivo e não foto)
+                        jpeg.delete(); jpeg = transcodeJpeg(d.item.path, c.cacheDir, 1600)
+                        if (jpeg != null) {
+                            uploadFile(jpeg.absolutePath, jpeg.length(), captionFor(d.item, folder), thumb, { }, "image/jpeg", c.cacheDir, meta = metaOf(d.item, d.hash), chatId = d.chatId, topicId = d.topicId)
+                            return@forEachIndexed
+                        }
                     }
                 }
                 uploadFile(d.item.path, d.item.size, captionFor(d.item, folder), thumb, { }, d.item.mime, c.cacheDir, forceDocument = true, meta = metaOf(d.item, d.hash), chatId = d.chatId, topicId = d.topicId)

@@ -436,6 +436,8 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                     }
                 }
 
+                item(key = "patrimonio") { PatrimonioCard() }
+
                 item(key = "h_when") { SectionTitle("Quando") }
                 item(key = "when") {
                     GlassCard(padding = 8.dp) {
@@ -443,19 +445,8 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                         SettingSwitch("Na hora", "Foto ou vídeo novo sobe logo que aparece.", instant) { instant = it; applyPrefs() }
                         SettingSwitch("Só no Wi-Fi", "Não gasta seus dados móveis.", wifi) { wifi = it; applyPrefs() }
                         SettingSwitch("Só carregando", "Espera o celular estar na tomada.", charging) { charging = it; applyPrefs() }
-                        var porTipo by remember { mutableStateOf(Prefs2.topicosPorTipo) }
-                        SettingSwitch("Tópicos por tipo", if (porTipo) "Grupo organizado em Fotos, Vídeos, MEGA e Arquivos." else "Um tópico para cada álbum do celular (Câmera, WhatsApp…).", porTipo) { porTipo = it; Prefs2.topicosPorTipo = it }
                         run {
                             val ctxOrg = androidx.compose.ui.platform.LocalContext.current
-                            val org by br.geracaoai.nuvem.work.OrganizarTopicos.estado.collectAsState()
-                            var confirmaOrg by remember { mutableStateOf(false) }
-                            OutlinedButton({ confirmaOrg = true }, Modifier.fillMaxWidth()) { Text("Organizar o que já está na nuvem nos tópicos") }
-                            org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                            if (confirmaOrg) AlertDialog({ confirmaOrg = false },
-                                title = { Text("Organizar nos tópicos?") },
-                                text = { Text((if (porTipo) "Cada foto, vídeo e arquivo que já está no Telegram (Mensagens Salvas, canal antigo, outros tópicos) é copiado para o tópico do tipo: Fotos, Vídeos ou Arquivos." else "Cada foto, vídeo e arquivo que já está no Telegram (Mensagens Salvas, canal antigo, outros tópicos) é copiado para o tópico com o nome da pasta de onde veio: Câmera, WhatsApp Images, Screenshots, MEGA…") + " A cópia é feita dentro do Telegram (não baixa nem gasta o celular) e, quando chega, a mensagem antiga é apagada para não ficar repetida. A pasta secreta não entra. Roda em segundo plano.") },
-                                confirmButton = { Button({ confirmaOrg = false; br.geracaoai.nuvem.work.OrganizarTopicos.iniciar(ctxOrg) }) { Text("Organizar") } },
-                                dismissButton = { TextButton({ confirmaOrg = false }) { Text("Cancelar") } })
                             // Tópico "Putaria": cópia dos vídeos com nudez (o original fica no tópico dele)
                             val put by br.geracaoai.nuvem.work.Putaria.estado.collectAsState()
                             var confirmaPut by remember { mutableStateOf(false) }

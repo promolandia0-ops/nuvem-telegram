@@ -21,16 +21,21 @@ object Db {
     val version = MutableStateFlow(0)
 
     fun init(c: Context) {
-        h = object : SQLiteOpenHelper(c, "nuvem.db", null, 3) {
+        h = object : SQLiteOpenHelper(c, "nuvem.db", null, 4) {
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL("CREATE TABLE cloud(msg_id INTEGER, chat_id INTEGER, name TEXT, mime TEXT, size INTEGER, taken INTEGER, folder TEXT, path TEXT, hash TEXT, mini BLOB, uniq TEXT, PRIMARY KEY(chat_id,msg_id))")
                 db.execSQL("CREATE INDEX cloud_hash ON cloud(hash)")
                 db.execSQL("CREATE TABLE local_ok(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, hash TEXT)")
-                onUpgrade(db, 1, 3)
+                onUpgrade(db, 1, 4)
             }
             override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
                 if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS watched_seen(k TEXT PRIMARY KEY, at INTEGER)")
                 if (o < 3) try { db.execSQL("ALTER TABLE cloud ADD COLUMN uniq TEXT") } catch (_: Exception) {}
+                if (o < 4) {
+                    // assinaturas visuais (achar a mesma foto em tamanhos diferentes): do celular e da nuvem
+                    db.execSQL("CREATE TABLE IF NOT EXISTS ph_local(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, w INTEGER, h INTEGER, grossa BLOB, fina BLOB)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS ph_nuvem(uniq TEXT PRIMARY KEY, fina BLOB)")
+                }
             }
         }
     }
@@ -125,4 +130,22 @@ object Db {
     fun cacheHash(path: String, size: Long, mtime: Long, hash: String) {
         db.insertWithOnConflict("local_ok", null, ContentValues().apply { put("path", path); put("size", size); put("mtime", mtime); put("hash", hash) }, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    // ---------- assinaturas visuais ----------
+    class PhLocal(val w: Int, val h: Int, val grossa: ByteArray, val fina: ByteArray)
+    fun phLocal(path: String, size: Long, mtime: Long): PhLocal? =
+        db.rawQuery("SELECT w,h,grossa,fina FROM ph_local WHERE path=? AND size=? AND mtime=?", arrayOf(path, "$size", "$mtime")).use {
+            if (it.moveToFirst() && !it.isNull(2)) PhLocal(it.getInt(0), it.getInt(1), it.getBlob(2), it.getBlob(3)) else null
+        }
+    fun putPhLocal(path: String, size: Long, mtime: Long, ph: PhLocal) {
+        db.insertWithOnConflict("ph_local", null, ContentValues().apply {
+            put("path", path); put("size", size); put("mtime", mtime); put("w", ph.w); put("h", ph.h); put("grossa", ph.grossa); put("fina", ph.fina)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    fun phNuvem(uniq: String): ByteArray? =
+        db.rawQuery("SELECT fina FROM ph_nuvem WHERE uniq=?", arrayOf(uniq)).use { if (it.moveToFirst()) it.getBlob(0) else null }
+    fun putPhNuvem(uniq: String, fina: ByteArray) {
+        db.insertWithOnConflict("ph_nuvem", null, ContentValues().apply { put("uniq", uniq); put("fina", fina) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    fun transaction(f: () -> Unit) { db.beginTransaction(); try { f(); db.setTransactionSuccessful() } finally { db.endTransaction() } }
 }
