@@ -38,6 +38,16 @@ object RestoreLogic {
         return "$base/Restaurados/$album/"
     }
 
+    /**
+     * Pasta ÚNICA de cada álbum restaurado: DCIM/Restaurados/<álbum>/, fotos e vídeos juntos.
+     * Aparece na Galeria e em qualquer player como a pasta "<álbum>" (antes cada arquivo voltava para a pasta
+     * antiga dele e ficava espalhado: "restaurou 222" mas a pasta tinha 68).
+     */
+    fun pastaRestaurar(folder: String): String {
+        val album = folder.replace(Regex("[\\\\/:*?\"<>|\u0000-\u001f]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.').ifBlank { "Outros" }.take(60)
+        return "DCIM/Restaurados/$album/"
+    }
+
     const val MAX_TRIES = 4
 
     data class Task(

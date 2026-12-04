@@ -1317,7 +1317,7 @@ object Repo {
         if (orig != null) Db.deleteCloud(orig.chatId, orig.msgId)
     }
 
-    fun restoreRelativePath(ci: CloudItem): String = RestoreLogic.mediaRelativePath(ci.path, ci.folder, ci.isVideo)
+    fun restoreRelativePath(ci: CloudItem): String = RestoreLogic.pastaRestaurar(ci.folder)
 
     /** Baixa o arquivo completo do Telegram (com espera de verdade) e devolve o caminho local. */
     suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null, prioridade: Int = Uso.PRIO_VER): String? = withContext(Dispatchers.IO) {
@@ -1396,7 +1396,7 @@ object Repo {
         val ext = real?.second ?: if (video) "mp4" else "jpg"
         val nome = RestoreLogic.nomeComExtensao(ci.name.ifBlank { srcFile.name }, ext)
         if (real != null && (real.first != ci.mime || nome != ci.name)) DiagLog.log("RESTAURAR", "${ci.name}: era '${ci.mime}', na verdade é ${real.first} → salvo como $nome")
-        val rels = listOf(RestoreLogic.mediaRelativePath(ci.path, ci.folder, video), RestoreLogic.mediaRelativePath("", ci.folder, video))
+        val rels = listOf(RestoreLogic.pastaRestaurar(ci.folder), RestoreLogic.mediaRelativePath("", ci.folder, video))
         for (rel in rels.distinct()) {
             val cv = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, nome)

@@ -170,6 +170,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val trava = Mutex()
         var total = RestoreStore.loadOr().size
         var done = RestoreLogic.doneCount(RestoreStore.loadOr())
+        var nestaVez = 0   // só os desta vez (o "done" soma as restaurações antigas também)
         var ultimaNotif = 0L
         val atual = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
 
@@ -208,7 +209,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             catch (e: Exception) { false }
             atual.remove(t.key)
             if (ok) {
-                trava.withLock { done++ }
+                trava.withLock { done++; nestaVez++ }
                 RestoreStore.markKeyDone(t.chatId, t.msgId)
                 mudar(t.key) { it.copy(state = "done", error = "") }
             } else mudar(t.key) { cur ->
@@ -254,11 +255,11 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Restaurar")
             .setContentText(when {
-                Restore.pausado.value -> "Restauração pausada. $done prontos; o resto continua quando você mandar."
-                Restore.cancelled -> "Restauração cancelada. $done já ${if (done == 1) "estava pronto" else "estavam prontos"}."
-                failed > 0 && leftover == 0 -> "Restaurados $done. $failed falharam e podem ser tentados de novo."
-                leftover > 0 -> "Restaurados $done. Ainda faltam $leftover."
-                else -> "Pronto! $done ${if (done == 1) "item restaurado" else "itens restaurados"}."
+                Restore.pausado.value -> "Restauração pausada. $nestaVez salvos agora; o resto continua quando você mandar."
+                Restore.cancelled -> "Restauração cancelada. $nestaVez foram salvos no celular."
+                failed > 0 && leftover == 0 -> "$nestaVez salvos no celular. $failed falharam e podem ser tentados de novo."
+                leftover > 0 -> "$nestaVez salvos no celular. Ainda faltam $leftover."
+                else -> "Pronto! $nestaVez ${if (nestaVez == 1) "item salvo" else "itens salvos"} no celular."
             })
             .setStyle(NotificationCompat.BigTextStyle().bigText(
                 RestoreStore.pastasDestaVez.entries.sortedByDescending { it.value }.take(6)

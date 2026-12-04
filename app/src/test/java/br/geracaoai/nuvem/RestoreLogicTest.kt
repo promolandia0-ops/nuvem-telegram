@@ -72,4 +72,13 @@ class RestoreLogicTest {
         assertEquals("clip.mp4", RestoreLogic.nomeComExtensao("clip", "mp4"))
         assertEquals("meu.video.top.mp4", RestoreLogic.nomeComExtensao("meu.video.top", "mp4"))
     }
+
+    @org.junit.Test
+    fun pastaRestaurar_umaPastaPorAlbum() {
+        assertEquals("DCIM/Restaurados/Pamela/", RestoreLogic.pastaRestaurar("Pamela"))
+        assertEquals("DCIM/Restaurados/WhatsApp Images/", RestoreLogic.pastaRestaurar("WhatsApp Images"))
+        assertEquals("DCIM/Restaurados/a b/", RestoreLogic.pastaRestaurar("a/b"))
+        assertEquals("DCIM/Restaurados/a b/", RestoreLogic.pastaRestaurar("a\\b"))
+        assertEquals("DCIM/Restaurados/Outros/", RestoreLogic.pastaRestaurar(""))
+    }
 }
