@@ -537,6 +537,10 @@ fun RestoreQueueCard() {
             }.trim(),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // por que falhou, um por um
+        q.filter { it.state == "failed" }.take(8).forEach { t ->
+            Text("✗ ${t.name}: ${t.error.ifBlank { "falhou" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pending > 0 || failed > 0) PillButton(if (pending > 0) "Continuar" else "Tentar de novo", Icons.Rounded.Download, {

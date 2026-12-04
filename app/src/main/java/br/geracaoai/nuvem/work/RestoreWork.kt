@@ -193,7 +193,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             mudar(t.key) { it.copy(state = "running") }
             atual[t.key] = t.name to 0
             mostrar(true)
-            val ci = Db.getCloud(t.chatId, t.msgId) ?: CloudItem(t.msgId, t.chatId, t.name, t.mime, t.size, t.taken, t.folder, t.path, "", null)
+            val ci = Db.getCloud(t.chatId, t.msgId) ?: Db.anyByNameSize(t.name, t.size) ?: CloudItem(t.msgId, t.chatId, t.name, t.mime, t.size, t.taken, t.folder, t.path, "", null)
             val ok = try {
                 Repo.restore(applicationContext, ci) { p ->
                     if (Restore.parando) throw CancellationException("cancel")
@@ -213,8 +213,10 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 mudar(t.key) { it.copy(state = "done", error = "") }
             } else mudar(t.key) { cur ->
                 val n = cur.attempts + 1
-                if (n < RestoreLogic.MAX_TRIES) cur.copy(state = "pending", attempts = n, error = "Falha ao baixar ou salvar")
-                else cur.copy(state = "failed", attempts = n, error = "Falha ao baixar ou salvar")
+                val motivo = Repo.ultimoErro[t.chatId to t.msgId] ?: "Falha ao salvar no celular (espaço?)"
+                br.geracaoai.nuvem.data.DiagLog.log("RESTAURAR", "${t.name}: tentativa $n falhou — $motivo")
+                if (n < RestoreLogic.MAX_TRIES) cur.copy(state = "pending", attempts = n, error = motivo)
+                else cur.copy(state = "failed", attempts = n, error = motivo)
             }
             mostrar()
         }

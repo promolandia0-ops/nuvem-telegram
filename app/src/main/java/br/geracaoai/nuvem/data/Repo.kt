@@ -37,6 +37,8 @@ data class RemoteFile(val file: TdApi.File, val name: String, val mime: String, 
 
 object Repo {
     private val fundoScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    /** Motivo da última falha de cada item (pra mostrar em vez de só "falhou"). */
+    val ultimoErro = java.util.concurrent.ConcurrentHashMap<Pair<Long, Long>, String>()
 
     const val CHANNEL_TITLE = "Nuvem"
     private val reconcileLock = Mutex()
@@ -1272,19 +1274,37 @@ object Repo {
 
     /** Baixa o arquivo completo do Telegram (com espera de verdade) e devolve o caminho local. */
     suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null, prioridade: Int = Uso.PRIO_VER): String? = withContext(Dispatchers.IO) {
-        val src = originalItem(ci) ?: ci
-        val msg = try { message(src) } catch (_: Exception) { return@withContext null }
-        val f0 = fileOf(msg) ?: return@withContext null
-        try { Td.send(TdApi.DownloadFile(f0.id, prioridade, 0, 0, false), 20_000) } catch (_: Exception) {}
+        // A mensagem pode ter mudado de lugar (Organizar, Putaria, limpeza de duplicadas): tenta todas as cópias conhecidas.
+        val candidatos = listOfNotNull(
+            originalItem(ci), ci, Db.getCloud(ci.chatId, ci.msgId),
+            ci.hash.takeIf { it.isNotBlank() }?.let { Db.anyByHash(it) },
+            Db.anyByNameSize(ci.name, ci.size),
+        ).distinctBy { it.chatId to it.msgId }
+        var src = ci
+        var f0: TdApi.File? = null
+        for (cand in candidatos) {
+            val m = try { message(cand) } catch (_: Exception) { null } ?: continue
+            val f = fileOf(m) ?: continue
+            src = cand; f0 = f; break
+        }
+        if (f0 == null) {
+            DiagLog.log("RESTAURAR", "${ci.name}: não achei a mensagem no Telegram (tentei ${candidatos.size} cópias) — pode ter sido apagada")
+            ultimoErro[ci.chatId to ci.msgId] = "Não está mais no Telegram (foi apagado ou movido)"
+            return@withContext null
+        }
+        var fid = f0.id
+        try { Td.send(TdApi.DownloadFile(fid, prioridade, 0, 0, false), 20_000) } catch (_: Exception) {}
         val deadline = System.currentTimeMillis() + 30L * 60_000
         var lastErr: Exception? = null
+        var ultimoBytes = -1L
+        var semAndarDesde = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
             if (br.geracaoai.nuvem.work.Restore.parando) {
-                try { Td.send(TdApi.CancelDownloadFile(f0.id, false), 5_000) } catch (_: Exception) {}
+                try { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) } catch (_: Exception) {}
                 return@withContext null
             }
             try {
-                val f = Td.send(TdApi.GetFile(f0.id), 15_000)
+                val f = Td.send(TdApi.GetFile(fid), 15_000)
                 val loc = f.local
                 val path = loc?.path ?: ""
                 val size = PlaybackFile.resolvedSize(f.size, f.expectedSize, src.size).coerceAtLeast(1L)
@@ -1293,14 +1313,23 @@ object Repo {
                 if (loc?.isDownloadingCompleted == true && path.isNotBlank() && File(path).isFile && File(path).length() > 0L) {
                     return@withContext path
                 }
-                if (loc?.isDownloadingActive != true) {
-                    try { Td.send(TdApi.DownloadFile(f0.id, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
+                if (got != ultimoBytes) { ultimoBytes = got; semAndarDesde = System.currentTimeMillis() }
+                // parado há 45 s (e não é porque você está vendo algo): pega a mensagem de novo (o "passe" do arquivo vence) e recomeça
+                if (!Uso.vendo && System.currentTimeMillis() - semAndarDesde > 45_000) {
+                    DiagLog.log("RESTAURAR", "${ci.name}: download parado em ${got / 1024} KB, renovando")
+                    runCatching { fileOf(message(src))?.let { fid = it.id } }
+                    runCatching { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) }
+                    semAndarDesde = System.currentTimeMillis()
+                    try { Td.send(TdApi.DownloadFile(fid, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
+                } else if (loc?.isDownloadingActive != true) {
+                    try { Td.send(TdApi.DownloadFile(fid, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { lastErr = e }
             delay(250)
         }
-        lastErr?.let { } 
+        DiagLog.log("RESTAURAR", "${ci.name}: download não terminou em 30 min", lastErr)
+        ultimoErro[ci.chatId to ci.msgId] = "Download não terminou: ${lastErr?.message ?: "Telegram não mandou o arquivo"}"
         null
     }
 
