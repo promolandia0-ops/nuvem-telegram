@@ -66,9 +66,10 @@ object Patrimonio {
     }
 
     /** Todas as mensagens com mídia dos chats (tópico por tópico no grupo). */
-    suspend fun lerNuvem(chats: List<Long>, aviso: (String) -> Unit): Pair<List<Peca>, Map<Long, Map<Int, String>>> = withContext(Dispatchers.IO) {
+    suspend fun lerNuvem(chats: List<Long>, aviso: (String) -> Unit, completos: MutableSet<Long>? = null): Pair<List<Peca>, Map<Long, Map<Int, String>>> = withContext(Dispatchers.IO) {
         val out = ArrayList<Peca>(); val nomes = HashMap<Long, Map<Int, String>>()
         for (chat in chats.distinct().filter { it != 0L }) {
+            var inteiro = runCatching { Td.send(TdApi.GetChat(chat), 20_000) }.isSuccess
             val tops = runCatching { Topics.list(chat) }.getOrDefault(emptyList())
             val mapa = tops.associate { it.forumTopicId to it.name }
             nomes[chat] = mapa
@@ -84,6 +85,7 @@ object Patrimonio {
                     } catch (e: TdException) {
                         val s = esperaFlood(e)
                         if (s != null) { delay((s + 1) * 1000L); continue }
+                        inteiro = false
                         break
                     }
                     val msgs = r.messages ?: emptyArray()
@@ -91,9 +93,10 @@ object Patrimonio {
                     paginas++
                     aviso("Lendo o Telegram: ${out.size} fotos e vídeos")
                     if (msgs.isEmpty()) { if (++vazias >= 2) break } else { vazias = 0; from = msgs.last().id }
-                    if (paginas > 2000) break
+                    if (paginas > 2000) { inteiro = false; break }
                 }
             }
+            if (inteiro) completos?.add(chat)
         }
         out to nomes
     }
@@ -199,6 +202,10 @@ object Patrimonio {
         val recuperadas: Int,
         /** fotos/vídeos soltos (fora de álbum) em tópicos que têm 2 ou mais soltos: dá para juntar em álbum */
         val soltas: Set<Pair<Long, Long>> = emptySet(),
+        /** itens da galeria que tinham mudado de lugar no Telegram e foram achados */
+        val relocalizadas: Int = 0,
+        /** itens da galeria que não existem mais em lugar nenhum do Telegram (o backup manda de novo do celular) */
+        val sumiram: Int = 0,
     ) {
         val apagarGrupo get() = repetidasGrupo.sumOf { it.size - 1 }
         val apagarCelular get() = repetidasCelular.sumOf { it.size - 1 }
@@ -228,7 +235,8 @@ object Patrimonio {
         val chats = (listOf(destChat) + Prefs.allKnownChats()).filter { it != 0L && it != Prefs.secretChatId }.distinct()
         aviso("Conferindo o Telegram…")
         for (ch in chats) runCatching { Repo.pullIndex(ch) }   // o índice salvo no grupo guarda a pasta de cada mensagem
-        val (nuvem, topicos) = lerNuvem(chats, aviso)
+        val completos = HashSet<Long>()
+        val (nuvem, topicos) = lerNuvem(chats, aviso, completos)
         val celular = lerCelular(c, aviso)
         aviso("Comparando o celular com o Telegram…")
 
@@ -268,6 +276,41 @@ object Patrimonio {
             confere += lote.size
             aviso("Comparando fotos: $confere de ${semPar.size}")
         }
+
+        // 1d) RELOCALIZAR: item da galeria cujo endereço (chat/mensagem) não existe mais no Telegram
+        //     (foi movido de tópico/grupo, copiado e apagado…): acha onde ele está agora e corrige; se não está em lugar nenhum, sai da galeria
+        aviso("Relocalizando o que mudou de lugar no Telegram…")
+        val existe = nuvem.associateBy { it.chat to it.msg }
+        val porUniq = nuvem.filter { it.uniq.isNotBlank() }.groupBy { it.uniq }
+        val porNomeTam = nuvem.filter { it.nome.isNotBlank() }.groupBy { it.nome.lowercase() to it.bytes }
+        val porTam = nuvem.filter { it.tipo != Peca.FOTO && it.bytes > 0 }.groupBy { it.bytes }
+        val pecaDoCel = HashMap<Long, MutableList<Peca>>()
+        for ((k, f) in casou) existe[k]?.let { pecaDoCel.getOrPut(f.id) { ArrayList() } += it }
+        val hashCelPorHash = hashCel
+        val ocupada = HashSet<Pair<Long, Long>>()
+        val linhas = chats.flatMap { Db.allForIndex(it) }
+        for (ci in linhas) if ((ci.chatId to ci.msgId) in existe) ocupada += ci.chatId to ci.msgId
+        var relocalizadas = 0; var sumiram = 0
+        Db.transaction {
+            for (ci in linhas) {
+                val k = ci.chatId to ci.msgId
+                if (k in existe) continue
+                // só mexe em conversa que foi lida inteira e tem alguma coisa (senão pode ser falha de leitura)
+                if (ci.chatId !in completos || nuvem.none { it.chat == ci.chatId }) continue
+                fun livre(l: List<Peca>?) = l?.firstOrNull { (it.chat to it.msg) !in ocupada }
+                val achou = livre(porUniq[ci.uniqueId.takeIf { it.isNotBlank() }])
+                    ?: livre(porNomeTam[ci.name.lowercase() to ci.size])
+                    ?: ci.hash.takeIf { it.isNotBlank() }?.let { h -> hashCelPorHash[h]?.let { f -> livre(pecaDoCel[f.id]) } }
+                    ?: livre(porTam[ci.size]?.filter { (it.tipo == Peca.VIDEO || it.tipo == Peca.DOC_VIDEO) == ci.isVideo })
+                Db.deleteCloud(ci.chatId, ci.msgId)
+                if (achou != null) {
+                    ocupada += achou.chat to achou.msg
+                    Db.putCloud(ci.copy(chatId = achou.chat, msgId = achou.msg, uniqueId = achou.uniq.ifBlank { ci.uniqueId }))
+                    relocalizadas++
+                } else sumiram++
+            }
+        }
+        if (relocalizadas + sumiram > 0) DiagLog.log("ANALISE", "relocalizadas $relocalizadas, não existem mais $sumiram")
 
         // 2) pasta de cada mensagem + conserta o banco (pasta/hash) do que perdeu a informação
         val slugs = HashMap<String, String>()
@@ -356,7 +399,8 @@ object Patrimonio {
             .groupBy { it.topico }.values.filter { it.size >= 2 }.flatten().map { it.chat to it.msg }.toHashSet()
         val fora = nuvem.count { p -> precisaMover(p, pasta[p.chat to p.msg] ?: "Outros", destChat, topicos, soltas) }
 
-        Resultado(System.currentTimeMillis(), celular, nuvem, topicos, destChat, pasta, faltando, celNaNuvem.size, repGrupo, repCel, fora, recuperadas, soltas)
+        Resultado(System.currentTimeMillis(), celular, nuvem, topicos, destChat, pasta, faltando, celNaNuvem.size, repGrupo, repCel, fora, recuperadas, soltas,
+            relocalizadas, sumiram)
             .also { ultimo = it }
     }
 

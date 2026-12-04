@@ -1040,7 +1040,19 @@ object Repo {
     }
 
     // ---------- Arquivos da nuvem ----------
-    suspend fun message(ci: CloudItem): TdApi.Message = Td.send(TdApi.GetMessage(ci.chatId, ci.msgId))
+    suspend fun message(ci: CloudItem): TdApi.Message = try {
+        Td.send(TdApi.GetMessage(ci.chatId, ci.msgId))
+    } catch (e: TdException) {
+        // logo depois de abrir o app o Telegram pode ainda não conhecer a conversa ("Chat not found"): carrega e tenta de novo
+        if (!(e.message ?: "").contains("chat not found", true)) throw e
+        runCatching { Td.send(TdApi.LoadChats(TdApi.ChatListMain(), 200), 20_000) }
+        runCatching { Td.send(TdApi.LoadChats(TdApi.ChatListArchive(), 200), 20_000) }
+        runCatching { Td.send(TdApi.GetChat(ci.chatId), 20_000) }
+        Td.send(TdApi.GetMessage(ci.chatId, ci.msgId))
+    }
+
+    /** Quantos itens da galeria não foram achados no endereço salvo (a tela dispara a relocalização). */
+    val sumidos = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     /**
      * Resolve o arquivo atual no TDLib (o file id muda a cada sessão).
@@ -1145,7 +1157,7 @@ object Repo {
             try {
                 val msg = try { message(ci) } catch (e: TdException) {
                     // a mensagem não existe mais no Telegram (apagada/movida): tira da galeria em vez de ficar um quadrado vazio
-                    if (e.code == 404 && (e.message ?: "").contains("message not found", true)) { Db.deleteCloud(ci.chatId, ci.msgId); thumbFalhou("sumiu do Telegram", ci) }
+                    if (e.code == 404) { sumidos.value++; thumbFalhou("não está mais nesse lugar do Telegram", ci) }
                     else thumbFalhou(e.message, ci)
                     return@withPermit null
                 }

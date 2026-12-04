@@ -157,6 +157,13 @@ fun GalleryScreen(
     val scope = rememberCoroutineScope()
     val showing = innerFolder
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { try { Repo.reconcileCloud() } catch (_: Exception) {} } }
+    // Item da galeria que não está mais no endereço salvo (mudou de tópico/grupo): procura em TUDO do Telegram e corrige, sozinho (1x por abertura do app)
+    val sumidos by Repo.sumidos.collectAsStateWithLifecycle()
+    val relocando by br.geracaoai.nuvem.work.PatrimonioTrab.rodando.collectAsStateWithLifecycle()
+    val estadoReloc by br.geracaoai.nuvem.work.PatrimonioTrab.estado.collectAsStateWithLifecycle()
+    LaunchedEffect(sumidos >= 3) {
+        if (sumidos >= 3 && !relocaDisparado && !relocando) { relocaDisparado = true; br.geracaoai.nuvem.work.PatrimonioTrab.iniciar(ctx, br.geracaoai.nuvem.work.PatrimonioTrab.ANALISAR) }
+    }
     LaunchedEffect(ver, showing, videosOnly, mode) {
         loading = true
         all = withContext(Dispatchers.IO) {
@@ -226,6 +233,12 @@ fun GalleryScreen(
                 TextButton(enabled = !restoring, onClick = { pendingRestore = showing }) { Text(if (restoring) "Restaurando…" else "Restaurar") }
             } else actions()
         }
+        if (relocaDisparado && (relocando || sumidos > 0)) Text(
+            if (relocando) "Procurando no Telegram inteiro (grupo, tópicos, Mensagens Salvas, canal antigo) as fotos e vídeos que mudaram de lugar… ${estadoReloc ?: ""}"
+            else "Pronto: a galeria foi corrigida com o que está no Telegram. ${estadoReloc ?: ""}",
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.secondaryContainer).padding(10.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
         if (showing == null && !selecting) banner()
         if (showing == null) {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -380,6 +393,9 @@ fun GalleryScreen(
         }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Apagar") } },
         dismissButton = { TextButton({ confirmDel = false }) { Text("Cancelar") } })
 }
+
+/** A relocalização automática já foi disparada nesta abertura do app. */
+private var relocaDisparado by mutableStateOf(false)
 
 private val thumbCache = Collections.synchronizedMap(object : LinkedHashMap<Long, String>(500, 0.75f, true) {
     override fun removeEldestEntry(e: MutableMap.MutableEntry<Long, String>?) = size > 2000 })

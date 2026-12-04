@@ -90,7 +90,10 @@ class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
                 Patrimonio.ultimo = res; PatrimonioTrab.resultado.value = res
                 PatrimonioTrab.estado.value = "Pronto: $feitos fotos/vídeos repetidos apagados do grupo. Ficou a de melhor qualidade de cada."
             } else {
-                PatrimonioTrab.estado.value = "Análise pronta ✓"
+                PatrimonioTrab.estado.value = "Análise pronta ✓" +
+                    (if (res.relocalizadas > 0) " ${res.relocalizadas} itens achados em outro lugar e corrigidos." else "") +
+                    (if (res.sumiram > 0) " ${res.sumiram} não existem mais no Telegram (o backup manda de novo do celular)." else "")
+                Repo.sumidos.value = 0
             }
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e

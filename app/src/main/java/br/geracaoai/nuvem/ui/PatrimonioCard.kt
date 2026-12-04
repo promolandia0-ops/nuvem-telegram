@@ -109,6 +109,8 @@ fun PatrimonioCard() {
                 Linha("Repetidas no grupo", "${r.apagarGrupo}", if (r.apagarGrupo > 0) Vermelho else Verde)
                 Linha("Repetidas no celular", "${r.apagarCelular}", if (r.apagarCelular > 0) Vermelho else Verde)
                 if (r.recuperadas > 0) Linha("Pastas recuperadas (ex.: Pamela)", "${r.recuperadas}")
+                if (r.relocalizadas > 0) Linha("Achadas em outro lugar do Telegram (corrigidas)", "${r.relocalizadas}", Verde)
+                if (r.sumiram > 0) Linha("Não existem mais no Telegram (o backup manda de novo)", "${r.sumiram}")
                 if (r.faltando.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text("Falta por pasta: " + r.faltando.entries.sortedByDescending { it.value.size }.take(12).joinToString(" • ") { "${it.key} ${it.value.size}" },
