@@ -1344,7 +1344,7 @@ object Repo {
                     continue
                 }
                 RestoreStore.markKeyDone(ci.chatId, ci.msgId)
-                RestoreStore.anotarPasta(ondeFicou.substringBeforeLast('/').substringAfter("/storage/emulated/0/"))
+                RestoreStore.anotarPasta(ondeFicou.substringBeforeLast('/').replace(Regex("^/storage/emulated/\\d+/"), ""))
                 return@withContext true
             } catch (e: Exception) {
                 DiagLog.log("RESTAURAR", "${ci.name}: falhou em $rel", e)
@@ -1416,7 +1416,7 @@ object Repo {
                         }
                     }
                 }
-                val pasta = rel.trimEnd('/').ifBlank { caminho.substringBeforeLast('/').substringAfter("/storage/emulated/0/") }
+                val pasta = rel.trimEnd('/').ifBlank { caminho.substringBeforeLast('/').replace(Regex("^/storage/emulated/\\d+/"), "") }
                 pastas[pasta] = (pastas[pasta] ?: 0) + 1
             }
         }

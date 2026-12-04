@@ -55,6 +55,7 @@ fun CentralScreen(onBack: () -> Unit) {
     val dicas = buildList {
         if (!Td.ready) add("O Telegram ainda não conectou (${conexao}). Sem ele nada carrega: confira a internet.")
         else if (conexao != "ready") add("Telegram: $conexao. Enquanto não volta, fotos e vídeos ficam esperando.")
+        if (android.os.Process.myUid() / 100000 != 0) add("A Nuvem está instalada dentro da Pasta Segura (ou outro perfil). Tudo que ela restaura fica SÓ lá dentro: o Player e o gerenciador de fora não enxergam. Na galeria da Pasta Segura, selecione e use \"Mover para fora da Pasta segura\", ou instale a Nuvem fora dela.")
         if (agora.internet == "sem internet") add("Sem internet agora.")
         if (agora.internet == "dados móveis") add("Você está nos dados móveis: pode ficar bem mais lento que no Wi-Fi.")
         if (rodando.size >= 2) add("${rodando.size} coisas rodando juntas (${rodando.joinToString { it.first.nome }}): a internet e o celular ficam divididos. Pause o que não precisa agora.")
