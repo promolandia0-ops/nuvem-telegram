@@ -114,6 +114,7 @@ fun FolderBrowseBody(
     var filter by remember { mutableStateOf(FolderMediaFilter.ALL) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var phase by remember { mutableStateOf<String?>(null) }
+    var verifyJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var verifyingCount by remember { mutableIntStateOf(0) }
     var verified by remember { mutableStateOf<List<LocalItem>>(emptyList()) }
@@ -152,7 +153,7 @@ fun FolderBrowseBody(
             return
         }
         phase = "verify"; progress = 0; verifyingCount = chosen.size
-        scope.launch {
+        verifyJob = scope.launch {
             verified = try {
                 Repo.verifyForDelete(chosen) { progress = it }
             } catch (_: Exception) {
@@ -275,7 +276,7 @@ fun FolderBrowseBody(
     }
     if (phase == "verify") AlertDialog(
         onDismissRequest = {},
-        confirmButton = {},
+        confirmButton = { TextButton({ verifyJob?.cancel(); phase = null }) { Text("Parar") } },
         title = { Text("Verificando backup…") },
         text = {
             Column {

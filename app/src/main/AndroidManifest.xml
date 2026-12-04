@@ -47,6 +47,7 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
       </intent-filter>
     </receiver>
+    <receiver android:name=".work.TarefaReceiver" android:exported="false" android:enabled="true"/>
     <receiver android:name=".work.RestoreReceiver" android:exported="false" android:enabled="true">
       <intent-filter>
         <action android:name="br.geracaoai.nuvem.RESTORE_CANCEL"/>

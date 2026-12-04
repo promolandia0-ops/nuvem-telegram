@@ -367,14 +367,16 @@ fun DupCleanRow() {
     var confirm by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf("") }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val procurar = {
         scanning = true; result = null; plan = null; progress = "Lendo o Telegram…"
-        scope.launch {
+        job = scope.launch {
             try {
                 val p = withContext(Dispatchers.IO) { Repo.scanDuplicates { n -> progress = "Lendo… $n itens" } }
                 plan = p
                 scanHint = p.preview
                 if (p.delete.isNotEmpty()) confirm = true
+            } catch (e: kotlinx.coroutines.CancellationException) { result = "Busca parada."; scanning = false; progress = ""; throw e
             } catch (e: Exception) { result = traduz(e.message) }
             scanning = false; progress = ""
         }
@@ -395,6 +397,7 @@ fun DupCleanRow() {
             Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
             Text(if (scanning) "Procurando…" else if (deleting) "Apagando…" else "Procurar e apagar duplicados", fontWeight = FontWeight.SemiBold)
         }
+        if (scanning) OutlinedButton({ job?.cancel(); scanning = false; progress = ""; result = "Busca parada." }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Parar a busca") }
     }
     if (confirm && plan != null) {
         val p = plan!!

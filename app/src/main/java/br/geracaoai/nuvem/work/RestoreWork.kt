@@ -43,12 +43,33 @@ object Restore {
     @Volatile var cancelled = false
       private set
 
+    /** Pausado: a fila fica guardada e continua de onde parou. */
+    val pausado = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Cancelado ou pausado: o que está baixando para agora. */
+    val parando: Boolean get() = cancelled || pausado.value
+
+    fun pausar(c: Context) {
+        pausado.value = true
+        RestoreStore.pausado = true
+        try { WorkManager.getInstance(c).cancelUniqueWork(UNIQUE) } catch (_: Exception) {}
+        RestoreStore.save(RestoreStore.loadOr().map { if (it.state == "running") it.copy(state = "pending") else it })
+        try { c.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) } catch (_: Exception) {}
+        andamento.value = null
+    }
+
+    fun continuar(c: Context) {
+        pausado.value = false
+        RestoreStore.pausado = false
+        start(c)
+    }
+
     /** Andamento pra barra dentro do app. null = nada restaurando. */
     data class Andamento(val feitos: Int, val total: Int, val nome: String, val pct: Int, val esperando: Boolean = false)
     val andamento = kotlinx.coroutines.flow.MutableStateFlow<Andamento?>(null)
 
     fun cancel(c: Context) {
         cancelled = true
+        pausado.value = false; RestoreStore.pausado = false
         try { WorkManager.getInstance(c).cancelUniqueWork(UNIQUE) } catch (_: Exception) {}
         try {
             RestoreStore.load()
@@ -76,6 +97,7 @@ object Restore {
     fun enqueue(c: Context, items: List<CloudItem>) {
         if (items.isEmpty()) return
         cancelled = false
+        pausado.value = false; RestoreStore.pausado = false
         RestoreStore.load()
         RestoreStore.enqueue(items.map { RestoreLogic.fromCloud(it) })
         val l = RestoreStore.loadOr()
@@ -85,6 +107,7 @@ object Restore {
 
     fun start(c: Context) {
         cancelled = false
+        if (pausado.value) return
         ensureChannel(c)
         val b = OneTimeWorkRequestBuilder<RestoreWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -114,6 +137,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(total.coerceAtLeast(1), done, total <= 0)
+            .addAction(0, "Pausar", Tarefas.acao(applicationContext, "restaurar", "pausar"))
             .addAction(0, "Cancelar", cancel)
             .build()
     }
@@ -123,7 +147,8 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         try { setForeground(getForegroundInfo()) } catch (_: Exception) {}
         if (!Td.ready) { Td.init(applicationContext); if (!Td.awaitReady()) return Result.retry() }
-        if (Restore.cancelled) return Result.success()
+        Restore.pausado.value = RestoreStore.pausado
+        if (Restore.parando) return Result.success()
         RestoreStore.load()
         // o que ficou "rodando" de uma vez anterior volta pra fila
         RestoreStore.save(RestoreStore.loadOr().map { if (it.state == "running") it.copy(state = "pending") else it })
@@ -147,19 +172,23 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         fun mudar(key: String, f: (RestoreLogic.Task) -> RestoreLogic.Task) = RestoreStore.atualizar(key, f)
 
         suspend fun uma(t: RestoreLogic.Task) {
-            br.geracaoai.nuvem.data.Uso.esperarLivre(parar = { Restore.cancelled || isStopped })
-            if (Restore.cancelled || isStopped) return
+            br.geracaoai.nuvem.data.Uso.esperarLivre(parar = { Restore.parando || isStopped })
+            if (Restore.parando || isStopped) return
             mudar(t.key) { it.copy(state = "running") }
             atual[t.key] = t.name to 0
             mostrar(true)
             val ci = Db.getCloud(t.chatId, t.msgId) ?: CloudItem(t.msgId, t.chatId, t.name, t.mime, t.size, t.taken, t.folder, t.path, "", null)
             val ok = try {
                 Repo.restore(applicationContext, ci) { p ->
-                    if (Restore.cancelled) throw CancellationException("cancel")
+                    if (Restore.parando) throw CancellationException("cancel")
                     atual[t.key] = t.name to (p * 100).toInt()
                     mostrar()
                 }
-            } catch (e: CancellationException) { atual.remove(t.key); if (Restore.cancelled || isStopped) return else throw e }
+            } catch (e: CancellationException) {
+                atual.remove(t.key)
+                mudar(t.key) { if (it.state == "running") it.copy(state = "pending") else it }
+                if (Restore.parando || isStopped) return else throw e
+            }
             catch (e: Exception) { false }
             atual.remove(t.key)
             if (ok) {
@@ -174,22 +203,29 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             mostrar()
         }
 
-        // 3 ao mesmo tempo: fotos pequenas não ficam esperando uma da outra.
+        // Ordem: fotos primeiro (das menores pras maiores, 3 de cada vez porque são leves),
+        // depois vídeos e arquivos um por um, do menor pro maior.
         // A cada volta relê a fila: o que você mandou restaurar no meio do caminho entra junto.
         var rodada = 0
-        while (rodada++ < 30 && !Restore.cancelled && !isStopped) {
+        while (rodada++ < 30 && !Restore.parando && !isStopped) {
             val agora = RestoreStore.loadOr()
             total = agora.size
             done = RestoreLogic.doneCount(agora)
-            val pend = agora.filter { it.state == "pending" }
+            val pend = RestoreLogic.ordemRestaurar(agora.filter { it.state == "pending" })
             if (pend.isEmpty()) break
-            val fila = Channel<RestoreLogic.Task>(Channel.UNLIMITED)
-            pend.forEach { fila.trySend(it) }
-            fila.close()
-            coroutineScope { repeat(3) { launch { for (t in fila) { if (Restore.cancelled || isStopped) break; uma(t) } } } }
+            val fotos = pend.filter { RestoreLogic.ehFoto(it) }
+            val resto = pend.filterNot { RestoreLogic.ehFoto(it) }
+            if (fotos.isNotEmpty()) {
+                val fila = Channel<RestoreLogic.Task>(Channel.UNLIMITED)
+                fotos.forEach { fila.trySend(it) }
+                fila.close()
+                coroutineScope { repeat(3) { launch { for (t in fila) { if (Restore.parando || isStopped) break; uma(t) } } } }
+            }
+            for (t in resto) { if (Restore.parando || isStopped) break; uma(t) }
         }
         var list: List<RestoreLogic.Task> = RestoreStore.loadOr()
-        if (Restore.cancelled || isStopped) { list = RestoreLogic.cancelQueue(list) }
+        if (Restore.cancelled) { list = RestoreLogic.cancelQueue(list) }
+        else list = list.map { if (it.state == "running") it.copy(state = "pending") else it }
         RestoreStore.save(list)
         RestoreStore.flush()
         Restore.andamento.value = null
@@ -200,6 +236,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Restaurar")
             .setContentText(when {
+                Restore.pausado.value -> "Restauração pausada. $done prontos; o resto continua quando você mandar."
                 Restore.cancelled -> "Restauração cancelada. $done já ${if (done == 1) "estava pronto" else "estavam prontos"}."
                 failed > 0 && leftover == 0 -> "Restaurados $done. $failed falharam e podem ser tentados de novo."
                 leftover > 0 -> "Restaurados $done. Ainda faltam $leftover."
@@ -208,7 +245,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             .setAutoCancel(true)
             .build()
         try { nm?.notify(Restore.NOTIF_ID + 1, end) } catch (_: Exception) {}
-        return if (!Restore.cancelled && leftover > 0) Result.retry() else Result.success()
+        return if (!Restore.parando && leftover > 0) Result.retry() else Result.success()
     }
 }
 

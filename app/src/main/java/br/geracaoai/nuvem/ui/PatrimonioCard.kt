@@ -138,6 +138,7 @@ fun PatrimonioCard() {
                 Text(if (r.foraDoLugar > 0) "Organizar o grupo (${r.foraDoLugar} fora do lugar)" else "Organizar o grupo")
             }
             org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de organizar") }
             Button({ verGrupo = true }, Modifier.fillMaxWidth(), enabled = !rodando && r.apagarGrupo > 0,
                 colors = ButtonDefaults.buttonColors(containerColor = Vermelho, contentColor = Color.White)) {
                 Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(8.dp))

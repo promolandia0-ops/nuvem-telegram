@@ -34,7 +34,7 @@ object PatrimonioTrab {
 
 class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     private fun info(t: String) = ForegroundInfo(46, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Analisando a nuvem").setContentText(t)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Analisando a nuvem").setContentText(t).addAction(0, "Parar", Tarefas.acao(applicationContext, "patrimonio"))
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(1, 0, true).build(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     override suspend fun getForegroundInfo() = info("Preparando…")

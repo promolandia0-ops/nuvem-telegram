@@ -480,7 +480,7 @@ fun FreeUpCard(modifier: Modifier = Modifier) {
         onLiberar = { cleanup = f?.items },
         modifier = modifier,
     )
-    if (phase == "verify" && f != null) AlertDialog({}, confirmButton = {}, title = { Text("Verificando backup…") }, text = {
+    if (phase == "verify" && f != null) AlertDialog({}, confirmButton = { TextButton({ phase = null }) { Text("Parar") } }, title = { Text("Verificando backup…") }, text = {
         Column { Text("Conferindo hash e tamanho de cada arquivo com o Telegram (${progress}/${f.items.size})."); Spacer(Modifier.height(12.dp))
             LinearProgressIndicator({ progress / f.items.size.coerceAtLeast(1).toFloat() }, Modifier.fillMaxWidth()) } })
     if (phase == "confirm" && f != null) {

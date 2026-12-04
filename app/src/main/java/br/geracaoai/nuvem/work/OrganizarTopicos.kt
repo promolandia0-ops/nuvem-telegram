@@ -42,7 +42,7 @@ object OrganizarTopicos {
 
 class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     private fun info(t: String, feito: Int, total: Int) = ForegroundInfo(44, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Organizando o grupo").setContentText(t)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Organizando o grupo").setContentText(t).addAction(0, "Parar", Tarefas.acao(applicationContext, "organizar"))
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(total.coerceAtLeast(1), feito, total == 0).build(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 

@@ -44,7 +44,7 @@ object Putaria {
 
 class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     private fun info(t: String, f: Int, tot: Int) = ForegroundInfo(45, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Procurando putaria nos vídeos").setContentText(t)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Procurando putaria nos vídeos").setContentText(t).addAction(0, "Parar", Tarefas.acao(applicationContext, "putaria"))
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(tot.coerceAtLeast(1), f, tot == 0).build(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     override suspend fun getForegroundInfo() = info("Preparando…", 0, 0)

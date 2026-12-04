@@ -113,7 +113,7 @@ fun CleanupFlow(candidates: List<LocalItem>?, onDone: (freedBytes: Long) -> Unit
 
     if (candidates == null) return
     when (phase) {
-        "verify" -> AlertDialog({}, confirmButton = {}, title = { Text("Conferindo no Telegram…") }, text = {
+        "verify" -> AlertDialog({}, confirmButton = { TextButton({ onDone(0) }) { Text("Parar") } }, title = { Text("Conferindo no Telegram…") }, text = {
             Column {
                 Text("Vendo se cada arquivo já está salvo na nuvem (mesmo arquivo e tamanho): $progress de ${candidates.size}.")
                 Spacer(Modifier.height(12.dp))

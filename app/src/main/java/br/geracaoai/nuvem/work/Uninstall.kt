@@ -35,6 +35,7 @@ object Uninstall {
 class UninstallWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     private fun info(text: String, done: Int, total: Int) = ForegroundInfo(Backup.NOTIF_ID + 3,
         NotificationCompat.Builder(applicationContext, Backup.CHANNEL).setSmallIcon(R.drawable.ic_stat)
+            .addAction(0, "Parar", Tarefas.acao(applicationContext, "apps"))
             .setContentTitle(if (total > 0) "Excluindo apps • $done de $total" else "Excluindo apps")
             .setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .setProgress(total.coerceAtLeast(1), done, total == 0).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

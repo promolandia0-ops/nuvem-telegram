@@ -95,6 +95,7 @@ class MegaImportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
 
     private fun notif(text: String, done: Int, total: Int, pct: Int): Notification =
         NotificationCompat.Builder(applicationContext, Backup.CHANNEL).setSmallIcon(R.drawable.ic_stat)
+            .addAction(0, "Parar", br.geracaoai.nuvem.work.Tarefas.acao(applicationContext, "mega"))
             .setContentTitle(if (total > 0) "Trazendo do MEGA • $done de $total" else "Trazendo do MEGA")
             .setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

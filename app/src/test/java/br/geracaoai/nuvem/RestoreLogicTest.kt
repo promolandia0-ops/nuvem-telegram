@@ -44,4 +44,13 @@ class RestoreLogicTest {
         val again = RestoreLogic.fromJson(RestoreLogic.toJson(q))
         assertEquals(q.map { it.key to it.state }, again.map { it.key to it.state })
     }
+
+    @Test fun ordemFotosPrimeiroDepoisVideosDoMenorProMaior() {
+        fun t(id: Long, nome: String, mime: String, tam: Long) = RestoreLogic.Task(1, id, nome, mime, tam, "A", "", 0)
+        val l = listOf(
+            t(1, "grande.mp4", "video/mp4", 900), t(2, "b.jpg", "image/jpeg", 50), t(3, "doc.pdf", "application/pdf", 10),
+            t(4, "pequeno.mp4", "video/mp4", 100), t(5, "a.jpg", "image/jpeg", 20), t(6, "sem.heic", "", 30),
+        )
+        assertEquals(listOf(5L, 6L, 2L, 4L, 1L, 3L), RestoreLogic.ordemRestaurar(l).map { it.msgId })
+    }
 }

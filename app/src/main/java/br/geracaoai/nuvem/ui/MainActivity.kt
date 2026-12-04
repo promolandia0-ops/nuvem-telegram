@@ -126,7 +126,7 @@ fun MainShell(onLogout: () -> Unit) {
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 AnimatedContent(tab, Modifier.fillMaxSize(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
-                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings) }
+                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings) { overlay = "central" } }
                     when (t) {
                         0 -> GalleryScreen(null, mode = 0, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
                         1 -> GalleryScreen(null, mode = 1, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
@@ -138,6 +138,7 @@ fun MainShell(onLogout: () -> Unit) {
         }
         when (overlay) {
             "backup" -> BackupCenterScreen(onClose = { overlay = null }, onAddFolder = { overlay = null; tab = 3 }, onAdvanced = { overlay = "advanced" }, onSpace = { overlay = "space" })
+            "central" -> CentralScreen(onBack = { overlay = null })
             "space" -> SpaceScreen(onBack = { overlay = null }, onApps = { overlay = "apps" })
             "apps" -> AppsScreen(onBack = { overlay = "space" })
             "advanced" -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {

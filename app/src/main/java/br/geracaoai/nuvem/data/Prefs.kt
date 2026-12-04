@@ -151,6 +151,10 @@ object RestoreStore {
 
     fun load() { garantir() }
 
+    var pausado: Boolean
+        get() = try { own?.getBoolean("pausado", false) ?: false } catch (_: Exception) { false }
+        set(v) { try { own?.edit()?.putBoolean("pausado", v)?.apply() } catch (_: Exception) {} }
+
     /** Muda uma tarefa da fila (pelo código), sem perder o que entrou na fila enquanto isso. */
     @Synchronized fun atualizar(key: String, f: (RestoreLogic.Task) -> RestoreLogic.Task) {
         garantir()

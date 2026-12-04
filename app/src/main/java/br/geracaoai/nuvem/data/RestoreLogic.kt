@@ -122,5 +122,13 @@ object RestoreLogic {
         } catch (_: Exception) { emptyList() }
     }
 
+    fun ehFoto(t: Task) = t.mime.startsWith("image/") ||
+        t.name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "dng")
+    fun ehVideo(t: Task) = t.mime.startsWith("video/") ||
+        t.name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mkv", "mov", "3gp", "webm", "avi", "m4v")
+
+    /** Fotos (menor → maior), depois vídeos (menor → maior), depois o resto (menor → maior). */
+    fun ordemRestaurar(l: List<Task>): List<Task> = l.sortedWith(compareBy<Task>({ if (ehFoto(it)) 0 else if (ehVideo(it)) 1 else 2 }, { it.size }))
+
     fun fromCloud(ci: CloudItem) = Task(ci.chatId, ci.msgId, ci.name, ci.mime, ci.size, ci.folder, ci.path, ci.taken)
 }

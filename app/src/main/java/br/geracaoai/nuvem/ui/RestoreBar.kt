@@ -33,8 +33,9 @@ fun RestoreBar(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val and by Restore.andamento.collectAsStateWithLifecycle()
     val fila by RestoreStore.queue.collectAsStateWithLifecycle()
+    val pausado by Restore.pausado.collectAsStateWithLifecycle()
     val pend = remember(fila) { fila.count { it.state == "pending" || it.state == "running" } }
-    val a = and ?: if (pend > 0) Restore.Andamento(fila.count { it.state == "done" }, fila.size, "Preparando…", 0) else null
+    val a = (if (pausado) null else and) ?: if (pend > 0) Restore.Andamento(fila.count { it.state == "done" }, fila.size, "Preparando…", 0) else null
     AnimatedVisibility(a != null, modifier, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
         val x = a ?: return@AnimatedVisibility
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 6.dp) {
@@ -43,14 +44,16 @@ fun RestoreBar(modifier: Modifier = Modifier) {
                     Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (x.total > 0) "Restaurando ${x.feitos} de ${x.total}" else "Restaurando…", style = MaterialTheme.typography.titleSmall)
+                        Text(if (pausado) "Restauração pausada • ${x.feitos} de ${x.total}" else if (x.total > 0) "Restaurando ${x.feitos} de ${x.total}" else "Restaurando…", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (x.esperando) "Pausado enquanto você vê a foto/vídeo" else if (x.pct > 0) "${x.nome} • ${x.pct}%" else x.nome,
+                            if (pausado) "Toque em Continuar quando quiser" else if (x.esperando) "Pausado enquanto você vê a foto/vídeo" else if (x.pct > 0) "${x.nome} • ${x.pct}%" else x.nome,
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    TextButton({ Restore.cancel(ctx) }) { Text("Cancelar") }
+                    if (pausado) TextButton({ Restore.continuar(ctx) }) { Text("Continuar") }
+                    else TextButton({ Restore.pausar(ctx) }) { Text("Pausar") }
+                    TextButton({ Restore.cancel(ctx) }) { Text("Parar") }
                 }
                 Spacer(Modifier.height(8.dp))
                 if (x.total > 0) {

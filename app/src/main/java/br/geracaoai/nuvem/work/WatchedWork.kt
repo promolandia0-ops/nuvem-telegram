@@ -37,7 +37,7 @@ object WatchedSync {
 }
 
 class WatchedWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
-    private fun info(t: String, pct: Int) = ForegroundInfo(43, NotificationCompat.Builder(applicationContext, Backup.CHANNEL).setSmallIcon(R.drawable.ic_stat)
+    private fun info(t: String, pct: Int) = ForegroundInfo(43, NotificationCompat.Builder(applicationContext, Backup.CHANNEL).setSmallIcon(R.drawable.ic_stat).addAction(0, "Pausar", Tarefas.acao(applicationContext, "assistidos", "pausar"))
         .setContentTitle("Assistidos → nuvem").setContentText(t).setOngoing(true).setOnlyAlertOnce(true).setProgress(100, pct, false).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     override suspend fun getForegroundInfo() = info("Procurando vídeos…", 0)
 

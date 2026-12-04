@@ -37,6 +37,8 @@ class App : Application() {
         br.geracaoai.nuvem.work.NetworkWatch.start(this)
         br.geracaoai.nuvem.work.WatchedSync.schedule(this)
         br.geracaoai.nuvem.data.RestoreStore.load()
+        br.geracaoai.nuvem.work.Restore.pausado.value = br.geracaoai.nuvem.data.RestoreStore.pausado
+        br.geracaoai.nuvem.data.Vigia.iniciar(this)
         br.geracaoai.nuvem.work.MediaWatch.start(this)
     }
 }
