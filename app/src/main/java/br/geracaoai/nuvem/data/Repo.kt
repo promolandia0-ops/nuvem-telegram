@@ -1130,6 +1130,11 @@ object Repo {
      * 3) a miniatura do Telegram; 4) foto sem miniatura no Telegram (backup como arquivo): baixa a foto
      * (até 25 MB) e reduz. Devolve null só quando não há como (ex.: vídeo sem miniatura e fora do celular).
      */
+    private var thumbErros = 0
+    private fun thumbFalhou(motivo: String?, ci: CloudItem) {
+        if (thumbErros++ < 30) DiagLog.log("MINIATURA", "não carregou ${ci.name} (${ci.chatId}/${ci.msgId}): ${motivo ?: "?"}")
+    }
+
     suspend fun thumbPath(ci: CloudItem): String? = withContext(Dispatchers.IO) {
         val disk = thumbDisk(ci)
         if (disk.length() > 0) return@withContext disk.path
@@ -1138,14 +1143,20 @@ object Repo {
         }
         thumbGate.withPermit {
             try {
-                val msg = message(ci)
+                val msg = try { message(ci) } catch (e: TdException) {
+                    // a mensagem não existe mais no Telegram (apagada/movida): tira da galeria em vez de ficar um quadrado vazio
+                    if (e.code == 404 && (e.message ?: "").contains("message not found", true)) { Db.deleteCloud(ci.chatId, ci.msgId); thumbFalhou("sumiu do Telegram", ci) }
+                    else thumbFalhou(e.message, ci)
+                    return@withPermit null
+                }
+                if (Db.mini(ci.chatId, ci.msgId) == null) remoteOf(msg)?.mini?.let { m -> runCatching { Db.getCloud(ci.chatId, ci.msgId)?.let { Db.putCloud(it.copy(mini = m)) } } }
                 val t = thumbFileOf(msg)
                 if (t != null) {
-                    var p = Td.send(TdApi.DownloadFile(t.id, 8, 0, 0, true), 60_000).local.path
+                    var p = Td.send(TdApi.DownloadFile(t.id, 32, 0, 0, true), 30_000).local.path
                     // O Telegram acha que já baixou, mas o arquivo sumiu (ex.: limpeza de cache): esquece e baixa de novo.
                     if (p.isBlank() || !File(p).exists()) {
                         runCatching { Td.send(TdApi.DeleteFile(t.id), 10_000) }
-                        p = Td.send(TdApi.DownloadFile(t.id, 8, 0, 0, true), 60_000).local.path
+                        p = Td.send(TdApi.DownloadFile(t.id, 32, 0, 0, true), 30_000).local.path
                     }
                     if (p.isNotBlank() && File(p).exists()) {
                         disk.parentFile?.mkdirs(); File(p).copyTo(disk, overwrite = true); return@withPermit disk.path
@@ -1155,11 +1166,11 @@ object Repo {
                 val f = fileOf(msg)
                 val ehFoto = ci.mime.startsWith("image/") || isImageName(ci.name) || msg.content is TdApi.MessagePhoto
                 if (f != null && ehFoto && (f.size in 1..25L * 1024 * 1024 || f.expectedSize in 1..25L * 1024 * 1024)) {
-                    val p = Td.send(TdApi.DownloadFile(f.id, 4, 0, 0, true), 120_000).local.path
+                    val p = Td.send(TdApi.DownloadFile(f.id, 16, 0, 0, true), 120_000).local.path
                     if (p.isNotBlank() && File(p).exists() && salvarMiniatura(File(p), false, disk)) return@withPermit disk.path
                 }
                 null
-            } catch (_: Exception) { null }
+            } catch (e: Exception) { thumbFalhou(e.message, ci); null }
         }
     }
 

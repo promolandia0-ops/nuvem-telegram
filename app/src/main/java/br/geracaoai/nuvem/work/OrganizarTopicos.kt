@@ -145,7 +145,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             }
             is TdApi.MessageDocument -> {
                 val f = c.document.document
-                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 8, 0, 0, true), 300_000) }.getOrNull() ?: return null
+                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 600_000) }.getOrNull() ?: return null
                 if (!baixado.local.isDownloadingCompleted || baixado.local.path.isBlank()) return null
                 val jpg = paraJpeg(baixado.local.path, p.msg) ?: return null
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(jpg.path, o)

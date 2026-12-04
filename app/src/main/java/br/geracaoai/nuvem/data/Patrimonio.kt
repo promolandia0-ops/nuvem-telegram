@@ -110,7 +110,7 @@ object Patrimonio {
         if (p.uniq.isNotBlank()) Db.phNuvem(p.uniq)?.let { return it }
         val m = runCatching { Td.send(TdApi.GetMessage(p.chat, p.msg), 20_000) }.getOrNull() ?: return null
         val f = Repo.thumbFileOf(m) ?: return null
-        val local = runCatching { Td.send(TdApi.DownloadFile(f.id, 2, 0, 0, true), 60_000) }.getOrNull() ?: return null
+        val local = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 60_000) }.getOrNull() ?: return null
         val path = local.local?.path?.takeIf { local.local.isDownloadingCompleted && it.isNotBlank() } ?: return null
         val fina = Phash.deArquivo(path)?.second ?: return null
         if (p.uniq.isNotBlank()) Db.putPhNuvem(p.uniq, fina)

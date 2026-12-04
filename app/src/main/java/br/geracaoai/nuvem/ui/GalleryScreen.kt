@@ -391,15 +391,18 @@ fun Thumb(ci: CloudItem, modifier: Modifier) {
         // Se falhar (Telegram ainda conectando, internet caiu), tenta de novo sozinho em vez de ficar em branco.
         var espera = 3_000L
         var tentativas = 0
-        while (value == null && tentativas++ < 7) {
+        // continua tentando enquanto o quadrado está na tela (antes desistia depois de 7 e ficava em branco)
+        while (value == null) {
             value = withContext(Dispatchers.IO) { Repo.thumbPath(ci)?.also { thumbCache[ci.msgId] = it } }
-            if (value == null) { kotlinx.coroutines.delay(espera); espera = (espera * 2).coerceAtMost(60_000L) }
+            if (value == null) { kotlinx.coroutines.delay(espera); espera = (espera * 2).coerceAtMost(30_000L); tentativas++ }
         }
     }
     // prévia desfocada na hora (vem salva no banco), enquanto a miniatura de verdade carrega
     val mini by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, ci.msgId) {
         if (path == null) value = withContext(Dispatchers.IO) {
-            Db.mini(ci.chatId, ci.msgId)?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() }
+            val b = Db.mini(ci.chatId, ci.msgId)
+                ?: runCatching { Repo.remoteOf(Repo.message(ci))?.mini }.getOrNull()   // sem prévia no banco: pega a do Telegram
+            b?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
         }
     }
     Box(modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
