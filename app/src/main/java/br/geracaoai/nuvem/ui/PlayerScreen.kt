@@ -431,9 +431,10 @@ fun VideoPlayer(
                     Spacer(Modifier.height(16.dp))
                     Button({ playError = null; retry++ }) { Text("Tentar de novo") }
                 } else {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(48.dp),
-                        progress = { if (loadPct > 0) loadPct / 100f else 0f },
-                        trackColor = Color.White.copy(alpha = 0.2f))
+                    // sem porcentagem ainda: girando (antes ficava um círculo parado e parecia travado)
+                    if (loadPct > 0) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(48.dp),
+                        progress = { loadPct / 100f }, trackColor = Color.White.copy(alpha = 0.2f))
+                    else CircularProgressIndicator(color = Color.White, modifier = Modifier.size(48.dp), trackColor = Color.White.copy(alpha = 0.2f))
                     Spacer(Modifier.height(16.dp))
                     Text(loadText ?: "Carregando…", color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                     if (loadPct > 0) Text("$loadPct%", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)

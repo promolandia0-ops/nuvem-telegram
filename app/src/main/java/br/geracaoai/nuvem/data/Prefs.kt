@@ -118,30 +118,77 @@ object RestoreStore {
     private const val PRIORITY = "backup_priority_paths"
     val queue = kotlinx.coroutines.flow.MutableStateFlow<List<RestoreLogic.Task>>(emptyList())
 
-    fun load() { queue.value = RestoreLogic.fromJson(try { Prefs.raw.getString(QUEUE, "[]") } catch (_: Exception) { "[]" }) }
+    // Fila e "já restaurados" ficam num arquivo só deles: antes ficavam junto com as configurações,
+    // e uma pasta grande deixava TODO salvamento de configuração lento (o app travava).
+    private val own: android.content.SharedPreferences? get() = try {
+        val ctx = br.geracaoai.nuvem.App.instance
+        ctx.getSharedPreferences("nuvem_restore", android.content.Context.MODE_PRIVATE)
+    } catch (_: Throwable) { null }
+    private val io = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "restore-save").apply { isDaemon = true } }
+    private val agendado = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val doneSet: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+    @Volatile private var carregado = false
 
+    @Synchronized private fun garantir() {
+        if (carregado) return
+        val o = own
+        try {
+            // muda do arquivo antigo pro novo, uma vez só
+            val velhaFila = Prefs.raw.getString(QUEUE, null)
+            val velhosFeitos = Prefs.raw.getStringSet(DONE, null)
+            if (o != null && (velhaFila != null || velhosFeitos != null)) {
+                o.edit().apply {
+                    if (velhaFila != null && !o.contains(QUEUE)) putString(QUEUE, velhaFila)
+                    if (velhosFeitos != null) putStringSet(DONE, HashSet(velhosFeitos) + (o.getStringSet(DONE, emptySet()) ?: emptySet()))
+                }.commit()
+                Prefs.raw.edit().remove(QUEUE).remove(DONE).apply()
+            }
+        } catch (_: Exception) {}
+        try { doneSet += (o?.getStringSet(DONE, emptySet()) ?: emptySet()) } catch (_: Exception) {}
+        if (queue.value.isEmpty()) queue.value = RestoreLogic.fromJson(try { o?.getString(QUEUE, "[]") } catch (_: Exception) { "[]" })
+        carregado = true
+    }
+
+    fun load() { garantir() }
+
+    /** Muda uma tarefa da fila (pelo código), sem perder o que entrou na fila enquanto isso. */
+    @Synchronized fun atualizar(key: String, f: (RestoreLogic.Task) -> RestoreLogic.Task) {
+        garantir()
+        val l = queue.value.toMutableList()
+        val i = l.indexOfFirst { it.key == key }
+        if (i < 0) return
+        l[i] = f(l[i])
+        save(l)
+    }
+
+    /** Atualiza na hora pra tela; grava no disco no máximo a cada 1,5 s, fora da tela. */
     fun save(list: List<RestoreLogic.Task>) {
-        try { Prefs.raw.edit().putString(QUEUE, RestoreLogic.toJson(list)).commit() } catch (_: Exception) {}
+        garantir()
         queue.value = list
+        if (agendado.compareAndSet(false, true)) io.schedule({ agendado.set(false); gravar() }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
-    fun enqueue(items: List<RestoreLogic.Task>) { save(RestoreLogic.enqueue(loadOr(), items)) }
+    /** Grava já (fim da restauração). */
+    fun flush() { try { io.submit { gravar() }.get(10, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {} }
 
-    fun loadOr(): List<RestoreLogic.Task> = queue.value.ifEmpty { RestoreLogic.fromJson(try { Prefs.raw.getString(QUEUE, "[]") } catch (_: Exception) { "[]" }) }
-
-    fun isRestored(chatId: Long, msgId: Long): Boolean {
-        val k = RestoreLogic.restoreKey(chatId, msgId)
-        if (loadOr().any { it.key == k && it.state == "done" }) return true
-        return try { Prefs.raw.getStringSet(DONE, emptySet())?.contains(k) == true } catch (_: Exception) { false }
+    private fun gravar() {
+        val o = own ?: return
+        try {
+            val feitos = synchronized(doneSet) { HashSet(doneSet) }
+            o.edit().putString(QUEUE, RestoreLogic.toJson(queue.value)).putStringSet(DONE, feitos).apply()
+        } catch (_: Exception) {}
     }
+
+    @Synchronized fun enqueue(items: List<RestoreLogic.Task>) { save(RestoreLogic.enqueue(loadOr(), items)) }
+
+    fun loadOr(): List<RestoreLogic.Task> { garantir(); return queue.value }
+
+    fun isRestored(chatId: Long, msgId: Long): Boolean { garantir(); return RestoreLogic.restoreKey(chatId, msgId) in doneSet }
 
     fun markKeyDone(chatId: Long, msgId: Long) {
-        val k = RestoreLogic.restoreKey(chatId, msgId)
-        try {
-            val s = HashSet(Prefs.raw.getStringSet(DONE, emptySet()) ?: emptySet())
-            s += k
-            Prefs.raw.edit().putStringSet(DONE, s).apply()
-        } catch (_: Exception) {}
+        garantir()
+        if (doneSet.add(RestoreLogic.restoreKey(chatId, msgId)) && agendado.compareAndSet(false, true))
+            io.schedule({ agendado.set(false); gravar() }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     var priorityPaths: Set<String>

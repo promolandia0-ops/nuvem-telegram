@@ -381,19 +381,20 @@ fun GalleryScreen(
         dismissButton = { TextButton({ confirmDel = false }) { Text("Cancelar") } })
 }
 
-private val thumbCache = Collections.synchronizedMap(object : LinkedHashMap<Long, String>(500, 0.75f, true) {
-    override fun removeEldestEntry(e: MutableMap.MutableEntry<Long, String>?) = size > 2000 })
+private val thumbCache = Collections.synchronizedMap(object : LinkedHashMap<String, String>(500, 0.75f, true) {
+    override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 3000 })
 
 @Composable
 fun Thumb(ci: CloudItem, modifier: Modifier) {
     val ctx = LocalContext.current
-    val path by produceState(thumbCache[ci.msgId], ci.msgId) {
+    val chaveThumb = "${ci.chatId}_${ci.msgId}"
+    val path by produceState(thumbCache[chaveThumb], chaveThumb) {
         // Se falhar (Telegram ainda conectando, internet caiu), tenta de novo sozinho em vez de ficar em branco.
         var espera = 3_000L
         var tentativas = 0
         while (value == null && tentativas++ < 7) {
-            value = withContext(Dispatchers.IO) { Repo.thumbPath(ci)?.also { thumbCache[ci.msgId] = it } }
-            if (value == null) { kotlinx.coroutines.delay(espera); espera = (espera * 2).coerceAtMost(60_000L) }
+            value = withContext(Dispatchers.IO) { Repo.thumbPath(ci)?.also { thumbCache[chaveThumb] = it } }
+            if (value == null) { kotlinx.coroutines.delay(espera); espera = (espera * 2).coerceAtMost(30_000L) }
         }
     }
     // prévia desfocada na hora (vem salva no banco), enquanto a miniatura de verdade carrega

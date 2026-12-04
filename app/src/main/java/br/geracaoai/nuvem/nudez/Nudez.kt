@@ -22,7 +22,7 @@ class Nudez(ctx: Context) : AutoCloseable {
     }
     private val env = OrtEnvironment.getEnvironment()
     private val sessao: OrtSession = env.createSession(ctx.assets.open("nudenet_320n.onnx").use { it.readBytes() },
-        OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) })
+        OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) })
     private val tela = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
     private val px = IntArray(S * S)
     private val buf = FloatBuffer.allocate(3 * S * S)

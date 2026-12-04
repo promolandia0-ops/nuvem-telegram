@@ -538,6 +538,11 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                     for (chunk0 in chunks) for ((chunk, topicId) in porTopico(chunk0)) {
                         if (isStopped || Prefs2.backupPaused) return false
                         if (maybeYieldForTimeout(album, folderDone, folderTotal)) return false
+                        // você está vendo uma foto/vídeo: espera, pra internet ficar pra você
+                        if (br.geracaoai.nuvem.data.Uso.vendo) {
+                            report(done, total, "Pausado enquanto você vê a foto/vídeo", 0)
+                            br.geracaoai.nuvem.data.Uso.esperarLivre(120_000) { isStopped || Prefs2.backupPaused }
+                        }
                         coroutineContext.ensureActive()
                         keep.acquire()
                         var last = -1

@@ -28,7 +28,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: nuvem-backup-tudo
-          name: Nuvem 1.18.0
+          name: Nuvem 1.19.0 (mais rápida, restaurar com barra)
           files: |
             out/nuvem-telegram.apk
             out/version.json

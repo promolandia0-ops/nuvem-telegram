@@ -38,6 +38,7 @@ import java.util.*
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ViewerScreen(items: List<CloudItem>, start: Int, onClose: () -> Unit) {
+    MarcarUsoNaTela()
     val pager = rememberPagerState(start) { items.size }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -119,7 +120,14 @@ private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 @Composable
 private fun PhotoPage(ci: CloudItem, onTap: () -> Unit) {
     val thumb by produceState<String?>(null, ci.msgId) { value = Repo.thumbDisk(ci).takeIf { it.length() > 0 }?.path ?: Repo.thumbPath(ci) }
-    val full by produceState<String?>(null, ci.msgId) { value = try { Repo.viewPath(ci) } catch (_: Exception) { null } }
+    var tentativa by remember(ci.msgId) { mutableIntStateOf(0) }
+    var pct by remember(ci.msgId) { mutableIntStateOf(0) }
+    var falhou by remember(ci.msgId) { mutableStateOf(false) }
+    val full by produceState<String?>(null, ci.msgId, tentativa) {
+        falhou = false; pct = 0
+        value = try { Repo.viewPath(ci) { p -> pct = p } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        if (value == null) falhou = true
+    }
     var scale by remember { mutableFloatStateOf(1f) }
     var off by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     Box(Modifier.fillMaxSize()
@@ -146,6 +154,16 @@ private fun PhotoPage(ci: CloudItem, onTap: () -> Unit) {
         val m = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y)
         if (full == null) thumb?.let { AsyncImage(File(it), null, m, contentScale = ContentScale.Fit) }
         full?.let { f -> AsyncImage(File(f), ci.name, m, contentScale = ContentScale.Fit) }
-        if (full == null) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White)
+        if (full == null && !falhou) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (pct > 0) CircularProgressIndicator(progress = { pct / 100f }, modifier = Modifier.size(44.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f))
+            else CircularProgressIndicator(Modifier.size(44.dp), color = Color.White)
+            Spacer(Modifier.height(10.dp))
+            Text(if (pct > 0) "Carregando… $pct%" else "Carregando…", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (full == null && falhou) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Não deu pra abrir essa foto agora.", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(10.dp))
+            Button({ tentativa++ }) { Text("Tentar de novo") }
+        }
     }
 }

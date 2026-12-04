@@ -59,7 +59,7 @@ class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
             if (n <= 0) return 0
             return runBlocking {
                 val jaTem = runCatching { Td.send(TdApi.GetFileDownloadedPrefixSize(fileId, position), 10_000).size }.getOrDefault(0L)
-                if (jaTem < n) Td.send(TdApi.DownloadFile(fileId, 8, position, maxOf(n.toLong(), 2L shl 20), true), 120_000)
+                if (jaTem < n) Td.send(TdApi.DownloadFile(fileId, br.geracaoai.nuvem.data.Uso.PRIO_FUNDO, position, maxOf(n.toLong(), 2L shl 20), true), 120_000)
                 val d = Td.send(TdApi.ReadFilePart(fileId, position, n.toLong()), 30_000).data ?: ByteArray(0)
                 System.arraycopy(d, 0, buffer, offset, d.size); d.size
             }
@@ -113,13 +113,17 @@ class PutariaWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
             val achados = java.util.concurrent.atomic.AtomicInteger(0)
             val parar = java.util.concurrent.atomic.AtomicBoolean(false)
             // vários ao mesmo tempo: enquanto um espera a internet, outro está sendo analisado
-            val vagas = Semaphore(3)
+            val vagas = Semaphore(2)
             coroutineScope {
                 for (v in videos) {
                     vagas.acquire()
                     // enquanto o "Organizar" estiver copiando, espera (os dois disputam o limite de envios do Telegram)
                     while (!isStopped && runCatching { WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(OrganizarTopicos.NOME).get().any { it.state == WorkInfo.State.RUNNING } }.getOrDefault(false)) {
                         aviso("Esperando o Organizar terminar…", feitos.get(), videos.size); delay(30_000)
+                    }
+                    if (br.geracaoai.nuvem.data.Uso.vendo) {
+                        aviso("Pausado enquanto você vê a foto/vídeo", feitos.get(), videos.size)
+                        br.geracaoai.nuvem.data.Uso.esperarLivre(600_000) { isStopped || parar.get() }
                     }
                     if (isStopped || parar.get()) { vagas.release(); break }
                     launch(Dispatchers.IO) {

@@ -36,6 +36,8 @@ data class Playable(
 data class RemoteFile(val file: TdApi.File, val name: String, val mime: String, val mini: ByteArray?, val isPhoto: Boolean, val uniqueId: String = "")
 
 object Repo {
+    private val fundoScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
     const val CHANNEL_TITLE = "Nuvem"
     private val reconcileLock = Mutex()
     @Volatile private var lastReconcileAt = 0L
@@ -1116,7 +1118,7 @@ object Repo {
     }
 
     /** No máximo 4 miniaturas pedidas ao Telegram ao mesmo tempo (antes: uma por quadradinho da grade, muitas desistiam). */
-    private val thumbGate = kotlinx.coroutines.sync.Semaphore(4)
+    private val thumbGate = kotlinx.coroutines.sync.Semaphore(6)
 
     /** Miniatura guardada de vez no app (não some ao fechar nem no Limpar cache). */
     fun thumbDisk(ci: CloudItem) = File(File(Td.filesDir(), "thumbs"), "${ci.chatId}_${ci.msgId}.jpg")
@@ -1141,11 +1143,11 @@ object Repo {
                 val msg = message(ci)
                 val t = thumbFileOf(msg)
                 if (t != null) {
-                    var p = Td.send(TdApi.DownloadFile(t.id, 8, 0, 0, true), 60_000).local.path
+                    var p = Td.send(TdApi.DownloadFile(t.id, Uso.PRIO_MINIATURA, 0, 0, true), 60_000).local.path
                     // O Telegram acha que já baixou, mas o arquivo sumiu (ex.: limpeza de cache): esquece e baixa de novo.
                     if (p.isBlank() || !File(p).exists()) {
                         runCatching { Td.send(TdApi.DeleteFile(t.id), 10_000) }
-                        p = Td.send(TdApi.DownloadFile(t.id, 8, 0, 0, true), 60_000).local.path
+                        p = Td.send(TdApi.DownloadFile(t.id, Uso.PRIO_MINIATURA, 0, 0, true), 60_000).local.path
                     }
                     if (p.isNotBlank() && File(p).exists()) {
                         disk.parentFile?.mkdirs(); File(p).copyTo(disk, overwrite = true); return@withPermit disk.path
@@ -1155,7 +1157,12 @@ object Repo {
                 val f = fileOf(msg)
                 val ehFoto = ci.mime.startsWith("image/") || isImageName(ci.name) || msg.content is TdApi.MessagePhoto
                 if (f != null && ehFoto && (f.size in 1..25L * 1024 * 1024 || f.expectedSize in 1..25L * 1024 * 1024)) {
-                    val p = Td.send(TdApi.DownloadFile(f.id, 4, 0, 0, true), 120_000).local.path
+                    val p = try { Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VIZINHA, 0, 0, true), 120_000).local.path }
+                        catch (e: kotlinx.coroutines.CancellationException) {
+                            // saiu da tela: para de baixar a foto inteira, libera a internet pras outras
+                            fundoScope.launch { runCatching { Td.send(TdApi.CancelDownloadFile(f.id, false), 5_000) } }
+                            throw e
+                        }
                     if (p.isNotBlank() && File(p).exists() && salvarMiniatura(File(p), false, disk)) return@withPermit disk.path
                 }
                 null
@@ -1187,14 +1194,38 @@ object Repo {
      * Foto pra ver na tela, o mais rápido possível: o arquivo ainda no celular; senão a foto do próprio
      * item (a versão de tela do Telegram, leve), com prioridade máxima; o original pesado só se não houver outra.
      */
-    suspend fun viewPath(ci: CloudItem): String? = withContext(Dispatchers.IO) {
+    suspend fun viewPath(ci: CloudItem, onProgress: ((Int) -> Unit)? = null): String? = withContext(Dispatchers.IO) {
         if (ci.path.isNotBlank() && File(ci.path).let { it.isFile && it.canRead() }) return@withContext ci.path
         listOfNotNull(ci, originalItem(ci)).forEach { item ->
+            var fid = 0
             try {
                 val f = fileOf(message(item)) ?: return@forEach
+                fid = f.id
                 f.local?.path?.takeIf { f.local.isDownloadingCompleted && File(it).exists() }?.let { return@withContext it }
-                val p = Td.send(TdApi.DownloadFile(f.id, 32, 0, 0, true), 180_000).local.path
-                if (p.isNotBlank() && File(p).exists()) return@withContext p
+                // pede na frente de tudo e acompanha a porcentagem
+                Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VER, 0, 0, false), 20_000)
+                val fim = System.currentTimeMillis() + 180_000
+                var parado = 0
+                var antes = -1L
+                while (System.currentTimeMillis() < fim) {
+                    val g = Td.send(TdApi.GetFile(f.id), 15_000)
+                    val loc = g.local
+                    if (loc != null && loc.isDownloadingCompleted && loc.path.isNotBlank() && File(loc.path).exists()) return@withContext loc.path
+                    val tam = maxOf(g.size, g.expectedSize, item.size, 1L)
+                    val got = loc?.downloadedSize ?: 0L
+                    onProgress?.invoke(((got * 100) / tam).toInt().coerceIn(0, 99))
+                    if (got == antes) parado++ else { parado = 0; antes = got }
+                    // travou (ex.: Telegram reconectando): pede de novo
+                    if (loc?.isDownloadingActive != true || parado > 40) {
+                        parado = 0
+                        runCatching { Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VER, 0, 0, false), 15_000) }
+                    }
+                    delay(200)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // fechou a foto antes de terminar: não deixa ela ocupando a internet
+                if (fid != 0) fundoScope.launch { runCatching { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) } }
+                throw e
             } catch (_: Exception) {}
         }
         null
@@ -1203,7 +1234,7 @@ object Repo {
     /** Já começa a baixar as fotos vizinhas (deslizar pro lado abre na hora). */
     suspend fun prefetchView(ci: CloudItem) = withContext(Dispatchers.IO) {
         if (ci.isVideo || (ci.path.isNotBlank() && File(ci.path).isFile)) return@withContext
-        try { fileOf(message(ci))?.let { if (it.local?.isDownloadingCompleted != true) Td.send(TdApi.DownloadFile(it.id, 16, 0, 0, false), 15_000) } } catch (_: Exception) {}
+        try { fileOf(message(ci))?.let { if (it.local?.isDownloadingCompleted != true) Td.send(TdApi.DownloadFile(it.id, Uso.PRIO_VIZINHA, 0, 0, false), 15_000) } } catch (_: Exception) {}
     }
 
     suspend fun fullPath(ci: CloudItem): String? {
@@ -1240,11 +1271,11 @@ object Repo {
     fun restoreRelativePath(ci: CloudItem): String = RestoreLogic.mediaRelativePath(ci.path, ci.folder, ci.isVideo)
 
     /** Baixa o arquivo completo do Telegram (com espera de verdade) e devolve o caminho local. */
-    suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null, prioridade: Int = Uso.PRIO_VER): String? = withContext(Dispatchers.IO) {
         val src = originalItem(ci) ?: ci
         val msg = try { message(src) } catch (_: Exception) { return@withContext null }
         val f0 = fileOf(msg) ?: return@withContext null
-        try { Td.send(TdApi.DownloadFile(f0.id, 32, 0, 0, false), 20_000) } catch (_: Exception) {}
+        try { Td.send(TdApi.DownloadFile(f0.id, prioridade, 0, 0, false), 20_000) } catch (_: Exception) {}
         val deadline = System.currentTimeMillis() + 30L * 60_000
         var lastErr: Exception? = null
         while (System.currentTimeMillis() < deadline) {
@@ -1263,11 +1294,11 @@ object Repo {
                     return@withContext path
                 }
                 if (loc?.isDownloadingActive != true) {
-                    try { Td.send(TdApi.DownloadFile(f0.id, 32, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
+                    try { Td.send(TdApi.DownloadFile(f0.id, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { lastErr = e }
-            delay(600)
+            delay(250)
         }
         lastErr?.let { } 
         null
@@ -1276,7 +1307,7 @@ object Repo {
     /** Restaura para a pasta original, se der; senão Pictures/Movies/Restaurados/álbum. */
     suspend fun restore(c: Context, ci: CloudItem, onProgress: ((Float) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
         if (br.geracaoai.nuvem.work.Restore.cancelled) return@withContext false
-        val src = downloadOriginal(ci, onProgress) ?: fullPath(ci) ?: return@withContext false
+        val src = downloadOriginal(ci, onProgress, Uso.PRIO_FUNDO) ?: return@withContext false
         val srcFile = File(src)
         if (!srcFile.isFile) return@withContext false
         val video = ci.isVideo
