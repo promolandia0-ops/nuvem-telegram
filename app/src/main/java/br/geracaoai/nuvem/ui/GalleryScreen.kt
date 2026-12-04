@@ -156,7 +156,7 @@ fun GalleryScreen(
     var pendingRestore by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val showing = innerFolder
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { try { Repo.reconcileCloud() } catch (_: Exception) {} } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Localizador.mensagensSalvas() }; try { Repo.reconcileCloud() } catch (_: Exception) {} } }
     // Item da galeria que não está mais no endereço salvo (mudou de tópico/grupo): procura em TUDO do Telegram e corrige, sozinho (1x por abertura do app)
     val sumidos by Repo.sumidos.collectAsStateWithLifecycle()
     val relocando by br.geracaoai.nuvem.work.PatrimonioTrab.rodando.collectAsStateWithLifecycle()

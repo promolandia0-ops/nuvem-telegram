@@ -997,9 +997,16 @@ object Repo {
             if (!force && lastReconcileAt != 0L && System.currentTimeMillis() - lastReconcileAt < 30 * 60_000L) return@withLock 0
             if (Prefs.allKnownChats().isEmpty()) { lastReconcileAt = System.currentTimeMillis(); return@withLock 0 }
             var removed = 0
+            // o Telegram precisa CONHECER a conversa antes (senão responde "Chat not found" e parecia que tudo tinha sumido)
+            runCatching { loadChatList() }
+            runCatching { Localizador.mensagensSalvas() }
             for (chat in Prefs.allKnownChats()) {
                 val stored = Db.idsForChat(chat)
                 if (stored.isEmpty()) continue
+                if (runCatching { Td.send(TdApi.GetChat(chat), 20_000) }.isFailure) {
+                    DiagLog.log("CONFERIR", "conversa $chat não abriu agora: nada dela é apagado da galeria")
+                    continue
+                }
                 val found = HashSet<Long>()
                 val unknown = HashSet<Long>()
                 var goneChat = false
@@ -1027,13 +1034,27 @@ object Repo {
                     if (goneChat) break
                 }
                 if (goneChat) {
-                    removed += stored.size
-                    Db.clearCloud(chat)
+                    // antes apagava da galeria TUDO da conversa (e o backup mandava tudo de novo); agora não mexe
+                    DiagLog.log("CONFERIR", "Telegram não achou a conversa $chat agora: nada apagado")
                 } else {
                     val missing = CloudSync.missingIds(stored, found + unknown)
                     if (missing.isNotEmpty()) {
-                        Db.forgetMessages(chat, missing)
-                        removed += missing.size
+                        // não está mais nesse lugar: procura nas Mensagens Salvas, no grupo e nos outros antes de esquecer
+                        val esquecer = ArrayList<Long>()
+                        for (id in missing) {
+                            val ci = Db.getCloud(chat, id) ?: continue
+                            val onde = runCatching { Localizador.achar(ci) }.getOrNull()
+                            if (onde != null && !Db.hasMsg(onde.first, onde.second)) {
+                                Db.transaction { Db.deleteCloud(chat, id); Db.putCloud(ci.copy(chatId = onde.first, msgId = onde.second)) }
+                            } else if (onde != null) esquecer += id   // já tem a linha certa lá
+                            else if (Localizador.leuTudo()) esquecer += id
+                            // leitura incompleta: fica como está (não some da galeria por engano)
+                        }
+                        if (esquecer.isNotEmpty()) {
+                            DiagLog.log("CONFERIR", "${esquecer.size} itens não existem mais em lugar nenhum do Telegram (chat $chat)")
+                            Db.forgetMessages(chat, esquecer)
+                            removed += esquecer.size
+                        }
                     }
                 }
             }
@@ -1044,15 +1065,17 @@ object Repo {
     }
 
     // ---------- Arquivos da nuvem ----------
-    suspend fun message(ci: CloudItem): TdApi.Message = try {
-        Td.send(TdApi.GetMessage(ci.chatId, ci.msgId))
+    suspend fun message(ci: CloudItem): TdApi.Message = Localizador.mensagem(ci) { c, m -> mensagemEm(c, m) }
+
+    private suspend fun mensagemEm(chat: Long, msg: Long): TdApi.Message = try {
+        Td.send(TdApi.GetMessage(chat, msg))
     } catch (e: TdException) {
         // logo depois de abrir o app o Telegram pode ainda não conhecer a conversa ("Chat not found"): carrega e tenta de novo
         if (!(e.message ?: "").contains("chat not found", true)) throw e
         runCatching { Td.send(TdApi.LoadChats(TdApi.ChatListMain(), 200), 20_000) }
         runCatching { Td.send(TdApi.LoadChats(TdApi.ChatListArchive(), 200), 20_000) }
-        runCatching { Td.send(TdApi.GetChat(ci.chatId), 20_000) }
-        Td.send(TdApi.GetMessage(ci.chatId, ci.msgId))
+        runCatching { Td.send(TdApi.GetChat(chat), 20_000) }
+        Td.send(TdApi.GetMessage(chat, msg))
     }
 
     /** Quantos itens da galeria não foram achados no endereço salvo (a tela dispara a relocalização). */

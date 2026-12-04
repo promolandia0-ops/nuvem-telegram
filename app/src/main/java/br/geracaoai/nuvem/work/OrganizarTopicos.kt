@@ -110,6 +110,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             aviso("Salvando o índice e tirando tópicos vazios…", total, total)
             runCatching { Repo.pushIndex(dest) }
             Patrimonio.ultimo = null
+            Localizador.esquecer()
             apagarTopicosVazios(dest)
             OrganizarTopicos.estado.value = "Pronto: $ok organizados em álbuns de 10 por pasta" +
                 if (falhou > 0) " • $falhou ficaram para depois (toque em Organizar de novo: não repete)" else ""

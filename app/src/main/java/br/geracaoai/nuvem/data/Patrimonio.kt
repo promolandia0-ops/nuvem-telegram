@@ -239,7 +239,7 @@ object Patrimonio {
 
     suspend fun analisar(c: Context, aviso: (String) -> Unit): Resultado = coroutineScope {
         val destChat = Repo.ensureDestination().let { Topics.ensureForum(it) }.id
-        val chats = (listOf(destChat) + Prefs.allKnownChats()).filter { it != 0L && it != Prefs.secretChatId }.distinct()
+        val chats = (listOf(destChat, Localizador.mensagensSalvas()) + Prefs.allKnownChats()).filter { it != 0L && it != Prefs.secretChatId }.distinct()
         aviso("Conferindo o Telegram…")
         for (ch in chats) runCatching { Repo.pullIndex(ch) }   // o índice salvo no grupo guarda a pasta de cada mensagem
         val completos = HashSet<Long>()
