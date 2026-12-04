@@ -57,7 +57,7 @@ object Atualizar {
     suspend fun conferir(forcar: Boolean = false): Nova? = withContext(Dispatchers.IO) {
         val agora = System.currentTimeMillis()
         val ultima = Prefs.raw.getLong("upd_ultima", 0L)
-        if (!forcar && agora - ultima < 20 * 3600_000L) return@withContext disponivel.value
+        if (!forcar && agora - ultima < 10 * 60_000L) return@withContext disponivel.value
         try {
             val c = abrir(BASE + "version.json")
             if (c.responseCode != 200) { c.disconnect(); return@withContext null }

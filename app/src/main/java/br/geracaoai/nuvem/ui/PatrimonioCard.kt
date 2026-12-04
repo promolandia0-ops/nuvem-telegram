@@ -67,7 +67,7 @@ fun PatrimonioCard() {
         if (r.resultCode == Activity.RESULT_OK && r0 != null) {
             val foram = pendentes.map { it.id }.toHashSet()
             val novo = Patrimonio.Resultado(r0.quando, r0.celular.filter { it.id !in foram }, r0.nuvem, r0.topicos, r0.dest, r0.pasta, r0.faltando,
-                r0.jaNaNuvem, r0.repetidasGrupo, emptyList(), r0.foraDoLugar, r0.recuperadas, r0.soltas)
+                r0.jaNaNuvem, r0.repetidasGrupo, emptyList(), r0.foraDoLugar, r0.recuperadas, r0.soltas, r0.relocalizadas, r0.sumiram, foraDoGrupo = r0.foraDoGrupo)
             PatrimonioTrab.resultado.value = novo; Patrimonio.ultimo = novo
             msgCel = "${foram.size} repetidas foram para a Lixeira do celular (some em 30 dias; dá para recuperar até lá)."
         } else msgCel = "Nada foi apagado do celular."
@@ -103,7 +103,8 @@ fun PatrimonioCard() {
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Linha("No celular", "${r.celular.size}")
                 Linha("No grupo", "${r.nuvem.size}")
-                Linha("Do celular que já está no grupo", "${r.jaNaNuvem}")
+                Linha("Do celular que já está no grupo", "${r.jaNaNuvem - r.foraDoGrupo}")
+                if (r.foraDoGrupo > 0) Linha("No Telegram, mas fora do grupo (Organizar traz)", "${r.foraDoGrupo}", Vermelho)
                 Linha("Falta enviar", "${r.totalFaltando}", if (r.totalFaltando > 0) Vermelho else Verde)
                 Linha("No grupo fora da pasta certa / como arquivo", "${r.foraDoLugar}", if (r.foraDoLugar > 0) Vermelho else Verde)
                 Linha("Repetidas no grupo", "${r.apagarGrupo}", if (r.apagarGrupo > 0) Vermelho else Verde)
@@ -125,14 +126,21 @@ fun PatrimonioCard() {
         }
         if (rodando) TextButton({ PatrimonioTrab.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar") }
         res?.let { r ->
-            if (r.totalFaltando > 0) OutlinedButton({ Backup.runNow(ctx, ignoreConstraints = true) }, Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.CloudUpload, null); Spacer(Modifier.width(8.dp)); Text("Enviar o que falta (${r.totalFaltando})")
+            // Manda exatamente o que falta, de QUALQUER pasta do celular (não só das pastas marcadas no backup).
+            if (r.totalFaltando > 0) Button({
+                val caminhos = r.faltando.values.flatten().map { it.path }.filter { it.isNotBlank() }
+                br.geracaoai.nuvem.data.BackupQueue.addFiles(caminhos)
+                Backup.runNow(ctx, ignoreConstraints = true)
+                msgCel = "Enviando ${caminhos.size} arquivos que faltavam no grupo. Acompanhe na notificação."
+            }, Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Verde, contentColor = Color.White)) {
+                Icon(Icons.Rounded.CloudUpload, null); Spacer(Modifier.width(8.dp)); Text("Enviar o que falta para o grupo (${r.totalFaltando})")
             }
             OutlinedButton({ confirmaOrg = true }, Modifier.fillMaxWidth(), enabled = !rodando) {
                 Icon(Icons.Rounded.FolderCopy, null); Spacer(Modifier.width(8.dp))
                 Text(if (r.foraDoLugar > 0) "Organizar o grupo (${r.foraDoLugar} fora do lugar)" else "Organizar o grupo")
             }
             org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de organizar") }
             Button({ verGrupo = true }, Modifier.fillMaxWidth(), enabled = !rodando && r.apagarGrupo > 0,
                 colors = ButtonDefaults.buttonColors(containerColor = Vermelho, contentColor = Color.White)) {
                 Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(8.dp))

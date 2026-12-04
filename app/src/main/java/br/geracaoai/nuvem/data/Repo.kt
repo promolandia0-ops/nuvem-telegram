@@ -36,6 +36,10 @@ data class Playable(
 data class RemoteFile(val file: TdApi.File, val name: String, val mime: String, val mini: ByteArray?, val isPhoto: Boolean, val uniqueId: String = "")
 
 object Repo {
+    private val fundoScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    /** Motivo da última falha de cada item (pra mostrar em vez de só "falhou"). */
+    val ultimoErro = java.util.concurrent.ConcurrentHashMap<Pair<Long, Long>, String>()
+
     const val CHANNEL_TITLE = "Nuvem"
     private val reconcileLock = Mutex()
     @Volatile private var lastReconcileAt = 0L
@@ -1128,7 +1132,7 @@ object Repo {
     }
 
     /** No máximo 4 miniaturas pedidas ao Telegram ao mesmo tempo (antes: uma por quadradinho da grade, muitas desistiam). */
-    private val thumbGate = kotlinx.coroutines.sync.Semaphore(4)
+    private val thumbGate = kotlinx.coroutines.sync.Semaphore(6)
 
     /** Miniatura guardada de vez no app (não some ao fechar nem no Limpar cache). */
     fun thumbDisk(ci: CloudItem) = File(File(Td.filesDir(), "thumbs"), "${ci.chatId}_${ci.msgId}.jpg")
@@ -1164,11 +1168,11 @@ object Repo {
                 if (Db.mini(ci.chatId, ci.msgId) == null) remoteOf(msg)?.mini?.let { m -> runCatching { Db.getCloud(ci.chatId, ci.msgId)?.let { Db.putCloud(it.copy(mini = m)) } } }
                 val t = thumbFileOf(msg)
                 if (t != null) {
-                    var p = Td.send(TdApi.DownloadFile(t.id, 32, 0, 0, true), 30_000).local.path
+                    var p = Td.send(TdApi.DownloadFile(t.id, Uso.PRIO_MINIATURA, 0, 0, true), 60_000).local.path
                     // O Telegram acha que já baixou, mas o arquivo sumiu (ex.: limpeza de cache): esquece e baixa de novo.
                     if (p.isBlank() || !File(p).exists()) {
                         runCatching { Td.send(TdApi.DeleteFile(t.id), 10_000) }
-                        p = Td.send(TdApi.DownloadFile(t.id, 32, 0, 0, true), 30_000).local.path
+                        p = Td.send(TdApi.DownloadFile(t.id, Uso.PRIO_MINIATURA, 0, 0, true), 60_000).local.path
                     }
                     if (p.isNotBlank() && File(p).exists()) {
                         disk.parentFile?.mkdirs(); File(p).copyTo(disk, overwrite = true); return@withPermit disk.path
@@ -1178,10 +1182,16 @@ object Repo {
                 val f = fileOf(msg)
                 val ehFoto = ci.mime.startsWith("image/") || isImageName(ci.name) || msg.content is TdApi.MessagePhoto
                 if (f != null && ehFoto && (f.size in 1..25L * 1024 * 1024 || f.expectedSize in 1..25L * 1024 * 1024)) {
-                    val p = Td.send(TdApi.DownloadFile(f.id, 16, 0, 0, true), 120_000).local.path
+                    val p = try { Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VIZINHA, 0, 0, true), 120_000).local.path }
+                        catch (e: kotlinx.coroutines.CancellationException) {
+                            // saiu da tela: para de baixar a foto inteira, libera a internet pras outras
+                            fundoScope.launch { runCatching { Td.send(TdApi.CancelDownloadFile(f.id, false), 5_000) } }
+                            throw e
+                        }
                     if (p.isNotBlank() && File(p).exists() && salvarMiniatura(File(p), false, disk)) return@withPermit disk.path
                 }
                 null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { thumbFalhou(e.message, ci); null }
         }
     }
@@ -1210,14 +1220,38 @@ object Repo {
      * Foto pra ver na tela, o mais rápido possível: o arquivo ainda no celular; senão a foto do próprio
      * item (a versão de tela do Telegram, leve), com prioridade máxima; o original pesado só se não houver outra.
      */
-    suspend fun viewPath(ci: CloudItem): String? = withContext(Dispatchers.IO) {
+    suspend fun viewPath(ci: CloudItem, onProgress: ((Int) -> Unit)? = null): String? = withContext(Dispatchers.IO) {
         if (ci.path.isNotBlank() && File(ci.path).let { it.isFile && it.canRead() }) return@withContext ci.path
         listOfNotNull(ci, originalItem(ci)).forEach { item ->
+            var fid = 0
             try {
                 val f = fileOf(message(item)) ?: return@forEach
+                fid = f.id
                 f.local?.path?.takeIf { f.local.isDownloadingCompleted && File(it).exists() }?.let { return@withContext it }
-                val p = Td.send(TdApi.DownloadFile(f.id, 32, 0, 0, true), 180_000).local.path
-                if (p.isNotBlank() && File(p).exists()) return@withContext p
+                // pede na frente de tudo e acompanha a porcentagem
+                Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VER, 0, 0, false), 20_000)
+                val fim = System.currentTimeMillis() + 180_000
+                var parado = 0
+                var antes = -1L
+                while (System.currentTimeMillis() < fim) {
+                    val g = Td.send(TdApi.GetFile(f.id), 15_000)
+                    val loc = g.local
+                    if (loc != null && loc.isDownloadingCompleted && loc.path.isNotBlank() && File(loc.path).exists()) return@withContext loc.path
+                    val tam = maxOf(g.size, g.expectedSize, item.size, 1L)
+                    val got = loc?.downloadedSize ?: 0L
+                    onProgress?.invoke(((got * 100) / tam).toInt().coerceIn(0, 99))
+                    if (got == antes) parado++ else { parado = 0; antes = got }
+                    // travou (ex.: Telegram reconectando): pede de novo
+                    if (loc?.isDownloadingActive != true || parado > 40) {
+                        parado = 0
+                        runCatching { Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_VER, 0, 0, false), 15_000) }
+                    }
+                    delay(200)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // fechou a foto antes de terminar: não deixa ela ocupando a internet
+                if (fid != 0) fundoScope.launch { runCatching { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) } }
+                throw e
             } catch (_: Exception) {}
         }
         null
@@ -1226,7 +1260,7 @@ object Repo {
     /** Já começa a baixar as fotos vizinhas (deslizar pro lado abre na hora). */
     suspend fun prefetchView(ci: CloudItem) = withContext(Dispatchers.IO) {
         if (ci.isVideo || (ci.path.isNotBlank() && File(ci.path).isFile)) return@withContext
-        try { fileOf(message(ci))?.let { if (it.local?.isDownloadingCompleted != true) Td.send(TdApi.DownloadFile(it.id, 16, 0, 0, false), 15_000) } } catch (_: Exception) {}
+        try { fileOf(message(ci))?.let { if (it.local?.isDownloadingCompleted != true) Td.send(TdApi.DownloadFile(it.id, Uso.PRIO_VIZINHA, 0, 0, false), 15_000) } } catch (_: Exception) {}
     }
 
     suspend fun fullPath(ci: CloudItem): String? {
@@ -1263,20 +1297,38 @@ object Repo {
     fun restoreRelativePath(ci: CloudItem): String = RestoreLogic.mediaRelativePath(ci.path, ci.folder, ci.isVideo)
 
     /** Baixa o arquivo completo do Telegram (com espera de verdade) e devolve o caminho local. */
-    suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null): String? = withContext(Dispatchers.IO) {
-        val src = originalItem(ci) ?: ci
-        val msg = try { message(src) } catch (_: Exception) { return@withContext null }
-        val f0 = fileOf(msg) ?: return@withContext null
-        try { Td.send(TdApi.DownloadFile(f0.id, 32, 0, 0, false), 20_000) } catch (_: Exception) {}
+    suspend fun downloadOriginal(ci: CloudItem, onProgress: ((Float) -> Unit)? = null, prioridade: Int = Uso.PRIO_VER): String? = withContext(Dispatchers.IO) {
+        // A mensagem pode ter mudado de lugar (Organizar, Putaria, limpeza de duplicadas): tenta todas as cópias conhecidas.
+        val candidatos = listOfNotNull(
+            originalItem(ci), ci, Db.getCloud(ci.chatId, ci.msgId),
+            ci.hash.takeIf { it.isNotBlank() }?.let { Db.anyByHash(it) },
+            Db.anyByNameSize(ci.name, ci.size),
+        ).distinctBy { it.chatId to it.msgId }
+        var src = ci
+        var f0: TdApi.File? = null
+        for (cand in candidatos) {
+            val m = try { message(cand) } catch (_: Exception) { null } ?: continue
+            val f = fileOf(m) ?: continue
+            src = cand; f0 = f; break
+        }
+        if (f0 == null) {
+            DiagLog.log("RESTAURAR", "${ci.name}: não achei a mensagem no Telegram (tentei ${candidatos.size} cópias) — pode ter sido apagada")
+            ultimoErro[ci.chatId to ci.msgId] = "Não está mais no Telegram (foi apagado ou movido)"
+            return@withContext null
+        }
+        var fid = f0.id
+        try { Td.send(TdApi.DownloadFile(fid, prioridade, 0, 0, false), 20_000) } catch (_: Exception) {}
         val deadline = System.currentTimeMillis() + 30L * 60_000
         var lastErr: Exception? = null
+        var ultimoBytes = -1L
+        var semAndarDesde = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
-            if (br.geracaoai.nuvem.work.Restore.cancelled) {
-                try { Td.send(TdApi.CancelDownloadFile(f0.id, false), 5_000) } catch (_: Exception) {}
+            if (br.geracaoai.nuvem.work.Restore.parando) {
+                try { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) } catch (_: Exception) {}
                 return@withContext null
             }
             try {
-                val f = Td.send(TdApi.GetFile(f0.id), 15_000)
+                val f = Td.send(TdApi.GetFile(fid), 15_000)
                 val loc = f.local
                 val path = loc?.path ?: ""
                 val size = PlaybackFile.resolvedSize(f.size, f.expectedSize, src.size).coerceAtLeast(1L)
@@ -1285,53 +1337,143 @@ object Repo {
                 if (loc?.isDownloadingCompleted == true && path.isNotBlank() && File(path).isFile && File(path).length() > 0L) {
                     return@withContext path
                 }
-                if (loc?.isDownloadingActive != true) {
-                    try { Td.send(TdApi.DownloadFile(f0.id, 32, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
+                if (got != ultimoBytes) { ultimoBytes = got; semAndarDesde = System.currentTimeMillis() }
+                // parado há 45 s (e não é porque você está vendo algo): pega a mensagem de novo (o "passe" do arquivo vence) e recomeça
+                if (!Uso.vendo && System.currentTimeMillis() - semAndarDesde > 45_000) {
+                    DiagLog.log("RESTAURAR", "${ci.name}: download parado em ${got / 1024} KB, renovando")
+                    runCatching { fileOf(message(src))?.let { fid = it.id } }
+                    runCatching { Td.send(TdApi.CancelDownloadFile(fid, false), 5_000) }
+                    semAndarDesde = System.currentTimeMillis()
+                    try { Td.send(TdApi.DownloadFile(fid, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
+                } else if (loc?.isDownloadingActive != true) {
+                    try { Td.send(TdApi.DownloadFile(fid, prioridade, got.coerceAtLeast(0), 0, false), 15_000) } catch (e: Exception) { lastErr = e }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { lastErr = e }
-            delay(600)
+            delay(250)
         }
-        lastErr?.let { } 
+        DiagLog.log("RESTAURAR", "${ci.name}: download não terminou em 30 min", lastErr)
+        ultimoErro[ci.chatId to ci.msgId] = "Download não terminou: ${lastErr?.message ?: "Telegram não mandou o arquivo"}"
         null
     }
 
     /** Restaura para a pasta original, se der; senão Pictures/Movies/Restaurados/álbum. */
     suspend fun restore(c: Context, ci: CloudItem, onProgress: ((Float) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
-        if (br.geracaoai.nuvem.work.Restore.cancelled) return@withContext false
-        val src = downloadOriginal(ci, onProgress) ?: fullPath(ci) ?: return@withContext false
+        if (br.geracaoai.nuvem.work.Restore.parando) return@withContext false
+        val src = downloadOriginal(ci, onProgress, Uso.PRIO_FUNDO) ?: return@withContext false
         val srcFile = File(src)
-        if (!srcFile.isFile) return@withContext false
-        val video = ci.isVideo
-        if (!video && !ci.mime.startsWith("image/")) return@withContext restoreFile(c, ci, srcFile)
-        val rels = listOf(restoreRelativePath(ci), RestoreLogic.mediaRelativePath("", ci.folder, video))
+        if (!srcFile.isFile || srcFile.length() <= 0L) return@withContext false
+        // o formato de verdade manda (não o nome/tipo que veio do Telegram)
+        val cabeca = try { srcFile.inputStream().use { i -> ByteArray(512).let { b -> val n = i.read(b); if (n > 0) b.copyOf(n) else ByteArray(0) } } } catch (_: Exception) { ByteArray(0) }
+        val real = RestoreLogic.tipoReal(cabeca)
+        val video = real?.first?.startsWith("video/") ?: ci.isVideo
+        val foto = real?.first?.startsWith("image/") ?: ci.mime.startsWith("image/")
+        if (!video && !foto) return@withContext restoreFile(c, ci, srcFile)
+        val mime = real?.first ?: ci.mime.ifBlank { if (video) "video/mp4" else "image/jpeg" }
+        val ext = real?.second ?: if (video) "mp4" else "jpg"
+        val nome = RestoreLogic.nomeComExtensao(ci.name.ifBlank { srcFile.name }, ext)
+        if (real != null && (real.first != ci.mime || nome != ci.name)) DiagLog.log("RESTAURAR", "${ci.name}: era '${ci.mime}', na verdade é ${real.first} → salvo como $nome")
+        val rels = listOf(RestoreLogic.mediaRelativePath(ci.path, ci.folder, video), RestoreLogic.mediaRelativePath("", ci.folder, video))
         for (rel in rels.distinct()) {
             val cv = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, ci.name.ifBlank { srcFile.name })
-                put(MediaStore.MediaColumns.MIME_TYPE, ci.mime.ifBlank { if (video) "video/mp4" else "image/jpeg" })
+                put(MediaStore.MediaColumns.DISPLAY_NAME, nome)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
-                put(MediaStore.MediaColumns.DATE_TAKEN, ci.taken)
+                if (ci.taken > 0) put(MediaStore.MediaColumns.DATE_TAKEN, ci.taken)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val coll = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             var uri: android.net.Uri? = null
-            var pending = false
             try {
                 uri = c.contentResolver.insert(coll, cv) ?: continue
-                pending = true
-                c.contentResolver.openOutputStream(uri)!!.use { o -> srcFile.inputStream().use { it.copyTo(o) } }
-                c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-                pending = false
+                c.contentResolver.openOutputStream(uri)!!.use { o -> srcFile.inputStream().use { it.copyTo(o, 256 * 1024) } }
+                // tira do "pendente" (arquivo pendente fica escondido como .pending-… e o gerenciador não mostra)
+                var liberado = false
+                repeat(3) { if (!liberado) liberado = runCatching { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) > 0 }.getOrDefault(false) }
+                val ondeFicou = conferirNoDisco(c, uri, srcFile.length())
+                if (!liberado || ondeFicou == null) {
+                    DiagLog.log("RESTAURAR", "${ci.name}: não ficou certo no disco (liberado=$liberado, caminho=$ondeFicou) — tentando de novo")
+                    runCatching { c.contentResolver.delete(uri, null, null) }
+                    continue
+                }
                 RestoreStore.markKeyDone(ci.chatId, ci.msgId)
+                RestoreStore.anotarPasta(ondeFicou.substringBeforeLast('/').replace(Regex("^/storage/emulated/\\d+/"), ""))
                 return@withContext true
-            } catch (_: Exception) {
-                if (pending && uri != null) {
-                    try { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) } catch (_: Exception) {}
-                    try { c.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            } catch (e: Exception) {
+                DiagLog.log("RESTAURAR", "${ci.name}: falhou em $rel", e)
+                if (uri != null) {
+                    runCatching { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }
+                    runCatching { c.contentResolver.delete(uri, null, null) }
                 }
             }
         }
         false
+    }
+
+    /** Confere que o arquivo restaurado existe de verdade no disco, inteiro e sem estar escondido. Devolve o caminho. */
+    @Suppress("DEPRECATION")
+    private fun conferirNoDisco(c: Context, uri: android.net.Uri, tamanho: Long): String? = try {
+        c.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cur ->
+            if (!cur.moveToFirst()) null else {
+                val caminho = cur.getString(0) ?: ""
+                val pend = cur.getInt(2)
+                val f = File(caminho)
+                val nomeOk = !f.name.startsWith(".")
+                val tamOk = !f.canRead() || f.length() == tamanho || cur.getLong(1) == tamanho
+                if (caminho.isNotBlank() && pend == 0 && nomeOk && tamOk) caminho else null
+            }
+        }
+    } catch (_: Exception) { null }
+
+    /**
+     * Confere TUDO que o app já restaurou: libera os que ficaram "pendentes" (escondidos),
+     * corrige a extensão/formato errado e diz em que pastas os arquivos estão.
+     */
+    data class Conserto(val total: Int, val liberados: Int, val renomeados: Int, val apagadosVazios: Int, val pastas: List<Pair<String, Int>>)
+
+    @Suppress("DEPRECATION")
+    suspend fun consertarRestaurados(c: Context, aviso: (String) -> Unit = {}): Conserto = withContext(Dispatchers.IO) {
+        val uriTodos = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val cols = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.SIZE)
+        val args = android.os.Bundle().apply {
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME}=?")
+            putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(c.packageName))
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        var total = 0; var liberados = 0; var renomeados = 0; var vazios = 0
+        val pastas = HashMap<String, Int>()
+        c.contentResolver.query(uriTodos, cols, args, null)?.use { cur ->
+            while (cur.moveToNext()) {
+                total++
+                if (total % 25 == 0) aviso("Conferindo… $total")
+                val id = cur.getLong(0); val caminho = cur.getString(1) ?: ""; val nome = cur.getString(2) ?: ""
+                val mime = cur.getString(3) ?: ""; val pend = cur.getInt(4); val rel = cur.getString(5) ?: ""; val tam = cur.getLong(6)
+                val ehVideo = mime.startsWith("video/")
+                val base = if (ehVideo) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    else if (mime.startsWith("image/")) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else uriTodos
+                val u = android.content.ContentUris.withAppendedId(base, id)
+                if (pend == 1) {
+                    if (tam <= 0L && File(caminho).length() <= 0L) { runCatching { c.contentResolver.delete(u, null, null) }; vazios++; continue }
+                    if (runCatching { c.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }.getOrDefault(0) > 0) liberados++
+                }
+                if (mime.startsWith("video/") || mime.startsWith("image/")) {
+                    val cab = runCatching { c.contentResolver.openInputStream(u)?.use { i -> ByteArray(512).let { b -> val n = i.read(b); if (n > 0) b.copyOf(n) else ByteArray(0) } } }.getOrNull()
+                    val real = cab?.let { RestoreLogic.tipoReal(it) }
+                    if (real != null) {
+                        val novo = RestoreLogic.nomeComExtensao(nome, real.second)
+                        if (novo != nome || real.first != mime) {
+                            val ok = runCatching { c.contentResolver.update(u, ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, novo); put(MediaStore.MediaColumns.MIME_TYPE, real.first) }, null, null) }.getOrDefault(0) > 0
+                            if (ok) { renomeados++; DiagLog.log("CONSERTO", "$nome → $novo (${real.first})") }
+                        }
+                    }
+                }
+                val pasta = rel.trimEnd('/').ifBlank { caminho.substringBeforeLast('/').replace(Regex("^/storage/emulated/\\d+/"), "") }
+                pastas[pasta] = (pastas[pasta] ?: 0) + 1
+            }
+        }
+        Conserto(total, liberados, renomeados, vazios, pastas.entries.sortedByDescending { it.value }.map { it.key to it.value })
     }
 
     /** Arquivo comum (PDF, ZIP, documento…): volta para o caminho original; se não der, Download/Nuvem/pasta. */

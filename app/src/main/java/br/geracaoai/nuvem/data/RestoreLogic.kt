@@ -122,5 +122,57 @@ object RestoreLogic {
         } catch (_: Exception) { emptyList() }
     }
 
+    /**
+     * Formato DE VERDADE do arquivo, pelos primeiros bytes (o nome/tipo que veio do Telegram às vezes mente:
+     * vídeo .mkv marcado como mp4, foto HEIC com nome .jpg…). Devolve (mime, extensão) ou null se não reconheceu.
+     */
+    fun tipoReal(h: ByteArray): Pair<String, String>? {
+        fun b(i: Int) = if (i < h.size) h[i].toInt() and 0xFF else -1
+        fun txt(i: Int, n: Int) = if (h.size >= i + n) String(h, i, n, Charsets.ISO_8859_1) else ""
+        return when {
+            b(0) == 0xFF && b(1) == 0xD8 && b(2) == 0xFF -> "image/jpeg" to "jpg"
+            b(0) == 0x89 && txt(1, 3) == "PNG" -> "image/png" to "png"
+            txt(0, 4) == "GIF8" -> "image/gif" to "gif"
+            txt(0, 4) == "RIFF" && txt(8, 4) == "WEBP" -> "image/webp" to "webp"
+            txt(0, 4) == "RIFF" && txt(8, 4) == "AVI " -> "video/x-msvideo" to "avi"
+            txt(4, 4) == "ftyp" -> when (txt(8, 4).lowercase()) {
+                "heic", "heix", "heim", "heis", "mif1", "msf1" -> "image/heic" to "heic"
+                "avif", "avis" -> "image/avif" to "avif"
+                "qt  " -> "video/quicktime" to "mov"
+                "3gp4", "3gp5", "3gp6", "3gp7", "3gs7", "3ge6", "3gg6" -> "video/3gpp" to "3gp"
+                "m4a ", "m4b ", "m4p " -> null
+                else -> "video/mp4" to "mp4"
+            }
+            b(0) == 0x1A && b(1) == 0x45 && b(2) == 0xDF && b(3) == 0xA3 ->
+                if (String(h, Charsets.ISO_8859_1).contains("webm")) "video/webm" to "webm" else "video/x-matroska" to "mkv"
+            b(0) == 0x47 && b(188) == 0x47 -> "video/mp2t" to "ts"
+            else -> null
+        }
+    }
+
+    private val MESMA = mapOf("jpeg" to "jpg", "jpe" to "jpg", "heif" to "heic", "qt" to "mov", "m4v" to "mp4", "3gpp" to "3gp")
+    private val MIDIA = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "dng",
+        "mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi", "ts", "qt")
+
+    /** Nome com a extensão certa pro formato real: troca a errada, põe se faltar, mantém se já está certa. */
+    fun nomeComExtensao(nome: String, ext: String): String {
+        val n = nome.trim().ifBlank { "arquivo" }
+        val atual = n.substringAfterLast('.', "").lowercase()
+        val norm = MESMA[atual] ?: atual
+        return when {
+            norm == ext -> n
+            atual in MIDIA -> n.substringBeforeLast('.') + "." + ext
+            else -> "$n.$ext"
+        }
+    }
+
+    fun ehFoto(t: Task) = t.mime.startsWith("image/") ||
+        t.name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "dng")
+    fun ehVideo(t: Task) = t.mime.startsWith("video/") ||
+        t.name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mkv", "mov", "3gp", "webm", "avi", "m4v")
+
+    /** Fotos (menor → maior), depois vídeos (menor → maior), depois o resto (menor → maior). */
+    fun ordemRestaurar(l: List<Task>): List<Task> = l.sortedWith(compareBy<Task>({ if (ehFoto(it)) 0 else if (ehVideo(it)) 1 else 2 }, { it.size }))
+
     fun fromCloud(ci: CloudItem) = Task(ci.chatId, ci.msgId, ci.name, ci.mime, ci.size, ci.folder, ci.path, ci.taken)
 }

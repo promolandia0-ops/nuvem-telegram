@@ -257,6 +257,14 @@ fun BackupScreen(
         item(key = "batt") { SamsungBatteryCard() }
         item(key = "fail") { FailedUploadsCard() }
         item(key = "restq") { RestoreQueueCard() }
+        item(key = "dups") {
+            // Bem visível: o botão de apagar duplicados não fica mais escondido entre os atalhos.
+            Button({ showDups = true }, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) {
+                Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
+                Text("Apagar duplicados", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+        }
         item(key = "short") {
             GlassCard(radius = 24.dp, padding = 12.dp) {
                 HomeShortcutRow(
@@ -529,6 +537,10 @@ fun RestoreQueueCard() {
             }.trim(),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // por que falhou, um por um
+        q.filter { it.state == "failed" }.take(8).forEach { t ->
+            Text("✗ ${t.name}: ${t.error.ifBlank { "falhou" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pending > 0 || failed > 0) PillButton(if (pending > 0) "Continuar" else "Tentar de novo", Icons.Rounded.Download, {

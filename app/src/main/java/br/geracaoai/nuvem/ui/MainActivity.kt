@@ -126,7 +126,7 @@ fun MainShell(onLogout: () -> Unit) {
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 AnimatedContent(tab, Modifier.fillMaxSize(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
-                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings) }
+                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings) { overlay = "central" } }
                     when (t) {
                         0 -> GalleryScreen(null, mode = 0, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
                         1 -> GalleryScreen(null, mode = 1, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
@@ -138,6 +138,7 @@ fun MainShell(onLogout: () -> Unit) {
         }
         when (overlay) {
             "backup" -> BackupCenterScreen(onClose = { overlay = null }, onAddFolder = { overlay = null; tab = 3 }, onAdvanced = { overlay = "advanced" }, onSpace = { overlay = "space" })
+            "central" -> CentralScreen(onBack = { overlay = null })
             "space" -> SpaceScreen(onBack = { overlay = null }, onApps = { overlay = "apps" })
             "apps" -> AppsScreen(onBack = { overlay = "space" })
             "advanced" -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -177,7 +178,10 @@ fun MainShell(onLogout: () -> Unit) {
         AnimatedVisibility(viewer != null, enter = fadeIn() + scaleIn(initialScale = 0.92f), exit = fadeOut() + scaleOut(targetScale = 0.92f)) {
             viewer?.let { (l, i) -> ViewerScreen(l, i) { viewer = null } }
         }
-        // Passando algo na TV e o player fechado: controle pequeno no rodapé
-        if (viewer == null) br.geracaoai.nuvem.cast.CastPainel(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 88.dp), compacto = true)
+        // Rodapé: restauração em andamento e, se estiver passando algo na TV, o controle pequeno
+        if (viewer == null) Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RestoreBar()
+            br.geracaoai.nuvem.cast.CastPainel(Modifier, compacto = true)
+        }
     }
 }

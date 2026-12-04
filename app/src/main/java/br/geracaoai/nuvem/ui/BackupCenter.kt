@@ -452,6 +452,9 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                             var confirmaPut by remember { mutableStateOf(false) }
                             OutlinedButton({ confirmaPut = true }, Modifier.fillMaxWidth()) { Text("🔞 Achar putaria nos vídeos (tópico Putaria)") }
                             put?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            if (put?.let { st -> listOf("Parado", "Pronto", "Parou", "Nenhum", "Telegram não", "O destino", "Não consegui").none { st.startsWith(it) } } == true) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton({ br.geracaoai.nuvem.work.Putaria.cancelar(ctxOrg) }, Modifier.weight(1f)) { Text("Parar a busca") }
+                            }
                             if (confirmaPut) AlertDialog({ confirmaPut = false },
                                 title = { Text("Achar putaria nos vídeos?") },
                                 text = { Text("Analisa os vídeos que já estão na nuvem com o mesmo detector do Player Inteligente (8 quadros de cada vídeo, lidos direto do Telegram, sem baixar o vídeo inteiro). Os que tiverem parte íntima exposta ganham uma CÓPIA no tópico \"Putaria\"; o original continua no tópico dele. Vídeo já analisado não é analisado de novo. Roda em segundo plano (melhor no Wi-Fi).") },
@@ -571,7 +574,8 @@ fun QueueSheet(onClose: () -> Unit) {
 
 /** Cabeçalho das abas: título grande + ações (backup e ajustes). */
 @Composable
-fun TabHeaderActions(onBackup: () -> Unit, onSettings: () -> Unit) {
+fun TabHeaderActions(onBackup: () -> Unit, onSettings: () -> Unit, onCentral: (() -> Unit)? = null) {
     BackupStatusIcon(onBackup)
+    if (onCentral != null) IconButton(onCentral) { Icon(Icons.Rounded.Speed, "Central e diagnóstico") }
     IconButton(onSettings) { Icon(Icons.Rounded.Settings, "Ajustes") }
 }

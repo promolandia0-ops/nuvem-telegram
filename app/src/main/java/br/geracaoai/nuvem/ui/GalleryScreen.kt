@@ -397,19 +397,20 @@ fun GalleryScreen(
 /** A relocalização automática já foi disparada nesta abertura do app. */
 private var relocaDisparado by mutableStateOf(false)
 
-private val thumbCache = Collections.synchronizedMap(object : LinkedHashMap<Long, String>(500, 0.75f, true) {
-    override fun removeEldestEntry(e: MutableMap.MutableEntry<Long, String>?) = size > 2000 })
+private val thumbCache = Collections.synchronizedMap(object : LinkedHashMap<String, String>(500, 0.75f, true) {
+    override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 3000 })
 
 @Composable
 fun Thumb(ci: CloudItem, modifier: Modifier) {
     val ctx = LocalContext.current
-    val path by produceState(thumbCache[ci.msgId], ci.msgId) {
+    val chaveThumb = "${ci.chatId}_${ci.msgId}"
+    val path by produceState(thumbCache[chaveThumb], chaveThumb) {
         // Se falhar (Telegram ainda conectando, internet caiu), tenta de novo sozinho em vez de ficar em branco.
         var espera = 3_000L
         var tentativas = 0
         // continua tentando enquanto o quadrado está na tela (antes desistia depois de 7 e ficava em branco)
         while (value == null) {
-            value = withContext(Dispatchers.IO) { Repo.thumbPath(ci)?.also { thumbCache[ci.msgId] = it } }
+            value = withContext(Dispatchers.IO) { Repo.thumbPath(ci)?.also { thumbCache[chaveThumb] = it } }
             if (value == null) { kotlinx.coroutines.delay(espera); espera = (espera * 2).coerceAtMost(30_000L); tentativas++ }
         }
     }
@@ -498,7 +499,7 @@ fun FreeUpCard(modifier: Modifier = Modifier) {
         onLiberar = { cleanup = f?.items },
         modifier = modifier,
     )
-    if (phase == "verify" && f != null) AlertDialog({}, confirmButton = {}, title = { Text("Verificando backup…") }, text = {
+    if (phase == "verify" && f != null) AlertDialog({}, confirmButton = { TextButton({ phase = null }) { Text("Parar") } }, title = { Text("Verificando backup…") }, text = {
         Column { Text("Conferindo hash e tamanho de cada arquivo com o Telegram (${progress}/${f.items.size})."); Spacer(Modifier.height(12.dp))
             LinearProgressIndicator({ progress / f.items.size.coerceAtLeast(1).toFloat() }, Modifier.fillMaxWidth()) } })
     if (phase == "confirm" && f != null) {

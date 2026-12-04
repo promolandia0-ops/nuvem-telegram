@@ -34,7 +34,7 @@ object PatrimonioTrab {
 
 class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     private fun info(t: String) = ForegroundInfo(46, NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Analisando a nuvem").setContentText(t)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Analisando a nuvem").setContentText(t).addAction(0, "Parar", Tarefas.acao(applicationContext, "patrimonio"))
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(1, 0, true).build(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     override suspend fun getForegroundInfo() = info("Preparando…")
@@ -86,7 +86,7 @@ class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
                 // tira do resultado o que foi apagado
                 val apagadas = apagar.map { it.chat to it.msg }.toHashSet()
                 res = Patrimonio.Resultado(System.currentTimeMillis(), res.celular, res.nuvem.filter { (it.chat to it.msg) !in apagadas }, res.topicos, res.dest,
-                    res.pasta, res.faltando, res.jaNaNuvem, emptyList(), res.repetidasCelular, res.foraDoLugar, res.recuperadas, res.soltas)
+                    res.pasta, res.faltando, res.jaNaNuvem, emptyList(), res.repetidasCelular, res.foraDoLugar, res.recuperadas, res.soltas, res.relocalizadas, res.sumiram, res.foraDoGrupo)
                 Patrimonio.ultimo = res; PatrimonioTrab.resultado.value = res
                 PatrimonioTrab.estado.value = "Pronto: $feitos fotos/vídeos repetidos apagados do grupo. Ficou a de melhor qualidade de cada."
             } else {
