@@ -64,56 +64,61 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             val res = Patrimonio.ultimo?.takeIf { System.currentTimeMillis() - it.quando < 20 * 60_000L }
                 ?: Patrimonio.analisar(applicationContext) { aviso(it) }
             val dest = res.dest
-            var mover = res.nuvem.filter { Patrimonio.precisaMover(it, res.pasta[it.chat to it.msg] ?: "Outros", dest, res.topicos, res.soltas) }
-            // o que está fora do grupo (Mensagens Salvas, canal antigo) e JÁ tem igual no grupo: só apaga a de fora (não duplica)
-            val noGrupo = HashSet<String>()
+            // SÓ COPIA. Nada é apagado: a original fica onde está (Mensagens Salvas, outros tópicos, canal antigo).
+            val copiados = Copiados(applicationContext)
+            val nomeTopico = res.topicos[dest] ?: emptyMap()
+            // o que já existe em cada tópico (mesmo arquivo do Telegram): não copia de novo
+            val noTopico = HashMap<String, HashSet<String>>()
             for (p in res.nuvem) if (p.chat == dest) {
-                if (p.uniq.isNotBlank()) noGrupo += "u:" + p.uniq
-                Db.getCloud(p.chat, p.msg)?.hash?.takeIf { it.isNotBlank() }?.let { noGrupo += "h:$it" }
+                val t = nomeTopico[p.topico]?.lowercase() ?: continue
+                val s = noTopico.getOrPut(t) { HashSet() }
+                if (p.uniq.isNotBlank()) s += "u:" + p.uniq
+                if (p.tipo == Peca.VIDEO || p.tipo == Peca.DOC_VIDEO) s += "v:${p.bytes}:${p.dur}"
+                Patrimonio.hashDe(p)?.let { s += "h:$it" }
             }
-            val jaTem = mover.filter { p -> p.chat != dest && (("u:" + p.uniq) in noGrupo ||
-                Db.getCloud(p.chat, p.msg)?.hash?.takeIf { it.isNotBlank() }?.let { "h:$it" in noGrupo } == true) }
-            if (jaTem.isNotEmpty()) {
-                aviso("Tirando ${jaTem.size} cópias de fora que já estão no grupo…")
-                for ((chat, l) in jaTem.groupBy { it.chat }) for (lote in l.chunked(100)) {
-                    runCatching { Td.send(TdApi.DeleteMessages(chat, lote.map { it.msg }.toLongArray(), true), 30_000) }
-                        .onSuccess { Db.transaction { lote.forEach { Db.deleteCloud(it.chat, it.msg) } } }
-                }
-                val fora = jaTem.map { it.chat to it.msg }.toHashSet()
-                mover = mover.filter { (it.chat to it.msg) !in fora }
+            fun jaEsta(p: Peca, pasta: String): Boolean {
+                val s = noTopico[pasta.lowercase()] ?: return false
+                return (p.uniq.isNotBlank() && "u:" + p.uniq in s) || ((p.tipo == Peca.VIDEO || p.tipo == Peca.DOC_VIDEO) && "v:${p.bytes}:${p.dur}" in s) ||
+                    (Patrimonio.hashDe(p)?.let { "h:$it" in s } == true)
             }
-            if (mover.isEmpty()) {
-                apagarTopicosVazios(dest)
-                OrganizarTopicos.estado.value = "Tudo já está no lugar certo ✓"; return Result.success()
+            val copiar = res.nuvem.filter { p ->
+                val pasta = res.pasta[p.chat to p.msg] ?: return@filter false
+                if (pasta == Patrimonio.PUTARIA || pasta == Topics.ORIGINAIS || pasta == Patrimonio.SEM_PASTA) return@filter false
+                if (p.chat == dest && nomeTopico[p.topico].equals(pasta, true)) return@filter false   // já está no tópico certo
+                !copiados.tem(p) && !jaEsta(p, pasta)
             }
-            val total = mover.size
+            if (copiar.isEmpty()) { OrganizarTopicos.estado.value = "Tudo já tem cópia no tópico certo ✓ (nada foi apagado)"; return Result.success() }
+            val total = copiar.size
             var feito = 0; var ok = 0; var falhou = 0
-            val porPasta = mover.groupBy { res.pasta[it.chat to it.msg] ?: "Outros" }
-            for ((pasta, itens) in porPasta.entries.sortedBy { it.key.lowercase() }) {
+            // Pamela primeiro; depois as pastas em ordem alfabética
+            val porPasta = copiar.groupBy { res.pasta[it.chat to it.msg]!! }.entries
+                .sortedWith(compareBy<Map.Entry<String, List<Peca>>>({ if (it.key.contains("pamela", true)) 0 else 1 }, { it.key.lowercase() }))
+            for ((pasta, itens) in porPasta) {
                 val topico = Topics.idFor(dest, pasta)
+                if (topico == 0) { falhou += itens.size; feito += itens.size; continue }
                 val ordem = itens.sortedBy { Db.getCloud(it.chat, it.msg)?.taken?.takeIf { t -> t > 0 } ?: (it.data * 1000L) }
                 val midia = ordem.filter { it.tipo == Peca.FOTO || it.tipo == Peca.VIDEO || it.tipo == Peca.DOC_IMAGEM }
                 val docs = ordem.filter { it.tipo == Peca.DOC || it.tipo == Peca.DOC_VIDEO }
                 for (lote in midia.chunked(10)) {
-                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok organizados"; return Result.success() }
-                    aviso("$pasta: ${feito + 1}–${feito + lote.size} de $total (álbum de ${lote.size})", feito, total)
+                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
+                    aviso("$pasta: copiando ${feito + 1}–${feito + lote.size} de $total (nada é apagado)", feito, total)
                     val novos = enviarAlbum(dest, topico, pasta, lote)
-                    ok += concluir(lote, novos, pasta); falhou += lote.size - novos.count { it != null }; feito += lote.size
+                    lote.forEachIndexed { i, p -> if (novos.getOrNull(i) != null) { copiados.marcar(p); ok++ } else falhou++ }
+                    feito += lote.size
                 }
                 for (lote in docs.chunked(10)) {
-                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok organizados"; return Result.success() }
-                    aviso("$pasta: arquivos ${feito + 1}–${feito + lote.size} de $total", feito, total)
+                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
+                    aviso("$pasta: copiando arquivos ${feito + 1}–${feito + lote.size} de $total", feito, total)
                     val novos = copiarDocs(dest, topico, lote)
-                    ok += concluir(lote, novos, pasta); falhou += lote.size - novos.count { it != null }; feito += lote.size
+                    lote.forEachIndexed { i, p -> if (novos.getOrNull(i) != null) { copiados.marcar(p); ok++ } else falhou++ }
+                    feito += lote.size
                 }
+                File(applicationContext.cacheDir, "organizar").listFiles()?.forEach { it.delete() }
             }
-            aviso("Salvando o índice e tirando tópicos vazios…", total, total)
-            runCatching { Repo.pushIndex(dest) }
             Patrimonio.ultimo = null
             Localizador.esquecer()
-            apagarTopicosVazios(dest)
-            OrganizarTopicos.estado.value = "Pronto: $ok organizados em álbuns de 10 por pasta" +
-                if (falhou > 0) " • $falhou ficaram para depois (toque em Organizar de novo: não repete)" else ""
+            OrganizarTopicos.estado.value = "Pronto: $ok cópias nos tópicos certos. Nada foi apagado." +
+                if (falhou > 0) " • $falhou não foram agora (toque de novo: não repete o que já foi)" else ""
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
@@ -248,46 +253,13 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
         return out
     }
 
-    /** O que chegou: a mensagem nova herda os dados (pasta, hash, data) e a antiga é apagada. Devolve quantos. */
-    private suspend fun concluir(lote: List<Peca>, novos: List<TdApi.Message?>, pasta: String): Int {
-        var n = 0
-        val apagar = HashMap<Long, MutableList<Long>>()
-        Db.transaction {
-            lote.forEachIndexed { i, p ->
-                val novo = novos.getOrNull(i) ?: return@forEachIndexed
-                val antigo = Db.getCloud(p.chat, p.msg)
-                val r = Repo.remoteOf(novo)
-                Db.deleteCloud(p.chat, p.msg)
-                if (antigo != null) Db.putCloud(antigo.copy(msgId = novo.id, chatId = novo.chatId,
-                    mime = if (p.tipo == Peca.DOC_IMAGEM) "image/jpeg" else antigo.mime,
-                    folder = pasta,
-                    mini = r?.mini ?: antigo.mini, uniqueId = r?.uniqueId ?: antigo.uniqueId))
-                else Repo.toCloud(novo)?.let { Db.putCloud(it.copy(folder = pasta)) }
-                apagar.getOrPut(p.chat) { ArrayList() } += p.msg
-                n++
-            }
-        }
-        for ((chat, ids) in apagar) {
-            var t = 0
-            while (true) {
-                try { Td.send(TdApi.DeleteMessages(chat, ids.toLongArray(), true), 30_000); break }
-                catch (e: TdException) { val s = Patrimonio.esperaFlood(e); if (s != null && t++ < 5) { delay((s + 1) * 1000L); continue }; break }
-            }
-        }
-        File(applicationContext.cacheDir, "organizar").listFiles()?.forEach { it.delete() }
-        Db.bump()
-        return n
-    }
+}
 
-    /** Tópicos que ficaram vazios (Fotos, Vídeos, pastas que esvaziaram) saem do grupo. Geral, Putaria e Originais ficam. */
-    private suspend fun apagarTopicosVazios(dest: Long) {
-        val tops = runCatching { Topics.list(dest) }.getOrDefault(emptyList())
-        for (t in tops) {
-            if (t.isGeneral || t.name.equals(Patrimonio.PUTARIA, true) || t.name == Topics.ORIGINAIS) continue
-            val h = runCatching { Td.send(TdApi.GetForumTopicHistory(dest, t.forumTopicId, 0, 0, 5), 20_000) }.getOrNull() ?: continue
-            val temConteudo = (h.messages ?: emptyArray()).any { it.content !is TdApi.MessageForumTopicCreated && it.content !is TdApi.MessageForumTopicEdited }
-            if (temConteudo) continue
-            runCatching { Td.send(TdApi.DeleteForumTopic(dest, t.forumTopicId), 20_000) }.onSuccess { Topics.esquecer(dest, t.name) }
-        }
-    }
+/** O que já foi copiado (chat:mensagem de origem): nunca copia duas vezes. */
+class Copiados(c: Context) {
+    private val p = c.getSharedPreferences("copiados_topicos", Context.MODE_PRIVATE)
+    private val set = HashSet(p.getStringSet("k", emptySet()) ?: emptySet())
+    private fun k(x: Peca) = "${x.chat}:${x.msg}"
+    fun tem(x: Peca) = k(x) in set
+    fun marcar(x: Peca) { set += k(x); p.edit().putStringSet("k", HashSet(set)).apply() }
 }

@@ -39,6 +39,8 @@ object Patrimonio {
     /** Tópicos que não são pasta do celular. */
     val TOPICOS_DE_TIPO = setOf("fotos", "vídeos", "videos", "arquivos", "outros", "general", "geral", "mega")
     const val PUTARIA = "Putaria"
+    /** Não deu para saber de que pasta veio: não é copiado para lugar nenhum, só aparece no relatório. */
+    const val SEM_PASTA = "Sem pasta (conferir)"
 
     // ---------------- Telegram ----------------
     fun peca(m: TdApi.Message, topicos: Map<Int, String>): Peca? {
@@ -187,6 +189,26 @@ object Patrimonio {
     fun slugDaLegenda(leg: String): String? =
         Regex("""#([a-z0-9_]+)""").findAll(leg.lowercase()).map { it.groupValues[1] }.firstOrNull { !Regex("""\d{4}_\d{2}""").matches(it) && it != "nuvem" }
 
+    /** A ficha que o backup escreve na legenda: "#nuvem v1 {h, s, t, n, m, f (pasta), p (caminho), k}". */
+    fun metaNuvem(leg: String): org.json.JSONObject? {
+        val i = leg.indexOf("#nuvem"); if (i < 0) return null
+        val a = leg.indexOf('{', i); val b = leg.lastIndexOf('}')
+        if (a < 0 || b <= a) return null
+        return runCatching { org.json.JSONObject(leg.substring(a, b + 1)) }.getOrNull()
+    }
+
+    /** Pasta escrita na ficha #nuvem (a pasta ORIGINAL do celular), se tiver. */
+    fun pastaDaFicha(leg: String): String? {
+        val m = metaNuvem(leg) ?: return null
+        val f = m.optString("f").trim().ifBlank { null }
+            ?: m.optString("p").replace("\\/", "/").trimEnd('/').substringBeforeLast('/', "").substringAfterLast('/').ifBlank { null }
+            ?: return null
+        return f.takeIf { it != ORIGINALS_FOLDER && it != WATCHED_FOLDER && it.lowercase() !in TOPICOS_DE_TIPO }
+    }
+
+    /** "Impressão digital" do arquivo: do banco do app ou da ficha #nuvem. */
+    fun hashDe(p: Peca): String? = Db.getCloud(p.chat, p.msg)?.hash?.takeIf { it.isNotBlank() } ?: metaNuvem(p.legenda)?.optString("h")?.ifBlank { null }
+
     fun ehTopicoDePasta(nome: String?): Boolean = nome != null && nome.lowercase() !in TOPICOS_DE_TIPO && nome != Topics.ORIGINAIS && nome != PUTARIA
 
     class Resultado(
@@ -213,6 +235,8 @@ object Patrimonio {
         val sumiram: Int = 0,
         /** fotos/vídeos do celular que estão no Telegram, mas só fora do grupo (Mensagens Salvas, canal antigo): o Organizar traz para o grupo */
         val foraDoGrupo: Int = 0,
+        /** de onde saiu a pasta de cada mensagem: banco do app, celular, legenda, tópico */
+        val origem: Map<Pair<Long, Long>, String> = emptyMap(),
     ) {
         val apagarGrupo get() = repetidasGrupo.sumOf { it.size - 1 }
         val apagarCelular get() = repetidasCelular.sumOf { it.size - 1 }
@@ -326,20 +350,33 @@ object Patrimonio {
         val legendaDoAlbum = HashMap<Pair<Long, Long>, String>()
         for (p in nuvem) if (p.album != 0L && p.legenda.isNotBlank()) legendaDoAlbum.putIfAbsent(p.chat to p.album, p.legenda)
         val pasta = HashMap<Pair<Long, Long>, String>()
+        val origem = HashMap<Pair<Long, Long>, String>()
         var recuperadas = 0
         val gravar = ArrayList<CloudItem>()
         for (p in nuvem) {
             val k = p.chat to p.msg
             val ci = Db.getCloud(p.chat, p.msg)
             val f = casou[k]
-            if (ci?.folder == ORIGINALS_FOLDER) { pasta[k] = Topics.ORIGINAIS; continue }
             val nomeTopico = topicos[p.chat]?.get(p.topico)
-            if (nomeTopico == PUTARIA) { pasta[k] = PUTARIA; continue }
+            if (nomeTopico == PUTARIA) { pasta[k] = PUTARIA; origem[k] = "tópico Putaria"; continue }
+            // a ficha #nuvem da legenda é a fonte mais confiável (vale também para os do tópico Originais)
+            val daFicha = pastaDaFicha(p.legenda)
+            val ehOriginal = nomeTopico == Topics.ORIGINAIS || (ci?.folder == ORIGINALS_FOLDER && !ehTopicoDePasta(nomeTopico))
+            if (daFicha != null && ehOriginal) {
+                pasta[k] = daFicha; origem[k] = "ficha #nuvem (original)"; continue   // não mexe no banco do original
+            }
+            if (ehOriginal) { pasta[k] = Topics.ORIGINAIS; origem[k] = "original sem ficha"; continue }
             val doBanco = ci?.folder?.takeIf { it.isNotBlank() && it.lowercase() !in TOPICOS_DE_TIPO && it != WATCHED_FOLDER }
             val daLegenda = (slugDaLegenda(p.legenda) ?: legendaDoAlbum[p.chat to p.album]?.let { slugDaLegenda(it) })
                 ?.let { s -> slugs[s] ?: s.replace('_', ' ').replaceFirstChar { it.uppercase() } }
-            val nome = doBanco ?: f?.pasta?.ifBlank { null } ?: daLegenda ?: nomeTopico?.takeIf { ehTopicoDePasta(it) } ?: "Outros"
+            val doCel = f?.pasta?.ifBlank { null }
+            val doTopico = nomeTopico?.takeIf { ehTopicoDePasta(it) }
+            val nome = daFicha ?: doBanco ?: doCel ?: daLegenda ?: doTopico ?: SEM_PASTA
+            origem[k] = when (nome) {
+                daFicha -> "ficha #nuvem"; doBanco -> "banco do app"; doCel -> "mesma foto no celular"; daLegenda -> "legenda do álbum"; doTopico -> "nome do tópico"; else -> "não achou"
+            }
             pasta[k] = nome
+            if (nome == SEM_PASTA) continue   // não grava nada no banco
             // conserta o banco: a mensagem passa a saber de onde veio (e o backup não manda de novo)
             if (ci == null || ci.hash.isBlank() || ci.folder != nome) {
                 val h = f?.let { runCatching { Repo.localHash(LocalItem(it.uri, it.path, it.nome, it.size, it.taken, it.mtime, it.pasta, "", it.mime, it.id, it.dur)) }.getOrNull() }
@@ -409,13 +446,13 @@ object Patrimonio {
         val noGrupo = casou.filterKeys { it.first == destChat }.values.map { it.id }.toHashSet()
         val soFora = celNaNuvem.count { it !in noGrupo }
         Resultado(System.currentTimeMillis(), celular, nuvem, topicos, destChat, pasta, faltando, celNaNuvem.size, repGrupo, repCel, fora, recuperadas, soltas,
-            relocalizadas, sumiram, soFora)
+            relocalizadas, sumiram, soFora, origem)
             .also { ultimo = it }
     }
 
     /** A mensagem não está do jeito certo: fora do grupo, no tópico errado, solta (fora de álbum) ou foto como documento. */
     fun precisaMover(p: Peca, pasta: String, dest: Long, topicos: Map<Long, Map<Int, String>>, soltas: Set<Pair<Long, Long>>): Boolean {
-        if (pasta == PUTARIA || pasta == Topics.ORIGINAIS) return false
+        if (pasta == PUTARIA || pasta == Topics.ORIGINAIS || pasta == SEM_PASTA) return false
         if (p.chat != dest) return true
         val nome = topicos[p.chat]?.get(p.topico)
         if (!nome.equals(pasta, ignoreCase = true)) return true

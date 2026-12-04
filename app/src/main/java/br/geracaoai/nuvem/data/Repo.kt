@@ -1294,6 +1294,8 @@ object Repo {
 
     /** Uma vez: apaga da nuvem os ícones/logos que já subiram. Só mexe se o arquivo original ainda está no aparelho. */
     suspend fun purgeIconsOnce(c: Context): Int = withContext(Dispatchers.IO) {
+        // DESLIGADO: não apaga nada da nuvem sozinho
+        if (true) return@withContext 0
         if (Prefs2.iconsPurged || !Td.ready || Prefs.chatId == 0L) return@withContext 0
         val junk = Db.allCloudMany(Prefs.allKnownChats()).filter { ci ->
             File(ci.path).isFile && MediaScan.isIconFile(ci.path, ci.name, ci.size, ci.mime)
@@ -1722,6 +1724,8 @@ object Repo {
         Dedup.plan(collectDupItems(onProgress))
 
     suspend fun deleteDuplicates(plan: DupPlan, onProgress: ((Int, Int) -> Unit)? = null): Int = withContext(Dispatchers.IO) {
+        // DESLIGADO: nada é apagado da nuvem em massa
+        if (true) return@withContext 0
         val byChat = plan.delete.groupBy { it.chatId }
         var done = 0
         val total = plan.delete.size

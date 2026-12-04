@@ -55,8 +55,6 @@ fun PatrimonioCard() {
             runCatching { Td.send(TdApi.GetChat(id), 10_000).title }.getOrNull()?.ifBlank { null } ?: "o grupo"
         }
     }
-    var verGrupo by remember { mutableStateOf(false) }
-    var verCelular by remember { mutableStateOf(false) }
     var confirmaOrg by remember { mutableStateOf(false) }
     var msgCel by remember { mutableStateOf<String?>(null) }
 
@@ -112,6 +110,17 @@ fun PatrimonioCard() {
                 if (r.recuperadas > 0) Linha("Pastas recuperadas (ex.: Pamela)", "${r.recuperadas}")
                 if (r.relocalizadas > 0) Linha("Achadas em outro lugar do Telegram (corrigidas)", "${r.relocalizadas}", Verde)
                 if (r.sumiram > 0) Linha("Não existem mais no Telegram (o backup manda de novo)", "${r.sumiram}")
+                val resumo = PatrimonioTrab.resumo.collectAsState().value
+                val arq = PatrimonioTrab.arquivoRelatorio.collectAsState().value
+                if (resumo.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Por pasta (total • no tópico certo • a copiar • já copiado):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    resumo.take(40).forEach { l ->
+                        Linha(l.pasta, "${l.total} • ${l.noLugar} • ${l.copiar} • ${l.copiados}", if (l.pasta.contains("pamela", true)) Verde else Color.Unspecified)
+                    }
+                    if (resumo.size > 40) Text("…e mais ${resumo.size - 40} pastas no arquivo do relatório", style = MaterialTheme.typography.labelSmall)
+                    arq?.let { Text("Lista completa, item por item: $it (abre no Planilhas/Excel)", style = MaterialTheme.typography.labelSmall) }
+                }
                 if (r.faltando.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text("Falta por pasta: " + r.faltando.entries.sortedByDescending { it.value.size }.take(12).joinToString(" • ") { "${it.key} ${it.value.size}" },
@@ -135,47 +144,28 @@ fun PatrimonioCard() {
             }, Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Verde, contentColor = Color.White)) {
                 Icon(Icons.Rounded.CloudUpload, null); Spacer(Modifier.width(8.dp)); Text("Enviar o que falta para o grupo (${r.totalFaltando})")
             }
-            OutlinedButton({ confirmaOrg = true }, Modifier.fillMaxWidth(), enabled = !rodando) {
-                Icon(Icons.Rounded.FolderCopy, null); Spacer(Modifier.width(8.dp))
-                Text(if (r.foraDoLugar > 0) "Organizar o grupo (${r.foraDoLugar} fora do lugar)" else "Organizar o grupo")
+            // Relatório: só lê, não mexe em nada
+            OutlinedButton({ PatrimonioTrab.iniciar(ctx, PatrimonioTrab.RELATORIO) }, Modifier.fillMaxWidth(), enabled = !rodando) {
+                Icon(Icons.Rounded.Description, null); Spacer(Modifier.width(8.dp)); Text("Gerar relatório (só leitura)")
+            }
+            // Copiar cada foto/vídeo para o tópico da pasta dele: a original fica onde está
+            Button({ confirmaOrg = true }, Modifier.fillMaxWidth(), enabled = !rodando) {
+                Icon(Icons.Rounded.FolderCopy, null); Spacer(Modifier.width(8.dp)); Text("Copiar para o tópico de cada pasta (não apaga nada)")
             }
             org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de organizar") }
-            Button({ verGrupo = true }, Modifier.fillMaxWidth(), enabled = !rodando && r.apagarGrupo > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = Vermelho, contentColor = Color.White)) {
-                Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(8.dp))
-                Text(if (r.apagarGrupo > 0) "Excluir fotos duplicadas do grupo $nome (${r.apagarGrupo})" else "Sem duplicadas no grupo $nome ✓")
-            }
-            Button({ verCelular = true }, Modifier.fillMaxWidth(), enabled = !rodando && r.apagarCelular > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = Vermelho, contentColor = Color.White)) {
-                Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp))
-                Text(if (r.apagarCelular > 0) "Excluir fotos duplicadas do celular (${r.apagarCelular})" else "Sem duplicadas no celular ✓")
-            }
+            if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de copiar") }
+            Text("Excluir duplicadas está desligado por segurança: nada é apagado do Telegram.", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             msgCel?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 
     if (confirmaOrg) AlertDialog({ confirmaOrg = false },
-        title = { Text("Organizar o grupo $nome?") },
-        text = { Text("Cada foto e vídeo vai para o tópico da pasta de onde veio (Câmera, WhatsApp, Pamela…), em álbuns de 10, como FOTO aberta (o que está como arquivo JPG/WEBP vira foto). Tópicos Fotos/Vídeos vazios são apagados. Putaria e Originais ficam como estão. É reenviado dentro do Telegram (não sobe de novo do celular) e a mensagem antiga só sai depois que a nova chegou.") },
-        confirmButton = { Button({ confirmaOrg = false; OrganizarTopicos.iniciar(ctx) }) { Text("Organizar") } },
+        title = { Text("Copiar para os tópicos?") },
+        text = { Text("Cada foto e vídeo que ainda não está no tópico da pasta dele (Pamela vadia, Status, Câmera…) ganha uma CÓPIA lá, em álbuns de 10. A pasta vem da ficha #nuvem da legenda, do banco do app ou da mesma foto no celular. NADA é apagado: a original continua onde está (Mensagens Salvas, Originais, outros tópicos). Pamela vai primeiro. O que não tem pasta conhecida não é copiado (aparece no relatório). O que já foi copiado não é copiado de novo.") },
+        confirmButton = { Button({ confirmaOrg = false; OrganizarTopicos.iniciar(ctx) }) { Text("Copiar") } },
         dismissButton = { TextButton({ confirmaOrg = false }) { Text("Cancelar") } })
 
-    val r = res
-    if (verGrupo && r != null) Revisao(
-        titulo = "Duplicadas no grupo $nome",
-        explica = "✓ verde fica (a de maior qualidade). ✗ vermelha é apagada do grupo.",
-        grupos = r.repetidasGrupo.map { g -> g.map { p -> Miniatura.Nuvem(p) } },
-        botao = "Excluir ${r.apagarGrupo} duplicadas",
-        fechar = { verGrupo = false },
-        confirmar = { verGrupo = false; PatrimonioTrab.iniciar(ctx, PatrimonioTrab.APAGAR_REPETIDAS) })
-    if (verCelular && r != null) Revisao(
-        titulo = "Duplicadas no celular",
-        explica = "✓ verde fica (maior resolução). ✗ vermelha vai para a Lixeira do celular (dá para recuperar por 30 dias).",
-        grupos = r.repetidasCelular.map { g -> g.map { f -> Miniatura.Celular(f) } },
-        botao = "Excluir ${r.apagarCelular} duplicadas",
-        fechar = { verCelular = false },
-        confirmar = { verCelular = false; apagarDoCelular() })
 }
 
 @Composable

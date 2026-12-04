@@ -17,6 +17,10 @@ object PatrimonioTrab {
     const val NOME = "patrimonio"
     const val ANALISAR = 0
     const val APAGAR_REPETIDAS = 1
+    const val RELATORIO = 2
+    /** Resumo por pasta do último relatório e onde o arquivo foi salvo. */
+    val resumo = MutableStateFlow<List<Relatorio.Linha>>(emptyList())
+    val arquivoRelatorio = MutableStateFlow<String?>(null)
     val estado = MutableStateFlow<String?>(null)
     val rodando = MutableStateFlow(false)
     /** Última análise (a tela mostra). */
@@ -57,6 +61,11 @@ class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
                 ?: Patrimonio.analisar(applicationContext) { aviso(it) }
             PatrimonioTrab.resultado.value = res
             if (modo == PatrimonioTrab.APAGAR_REPETIDAS) {
+                // DESLIGADO: não apaga nada do grupo
+                PatrimonioTrab.estado.value = "Apagar repetidas está desligado. Nada foi apagado."
+                return Result.success()
+            }
+            if (false) {
                 val apagar = res.repetidasGrupo.flatMap { it.drop(1) }
                 if (apagar.isEmpty()) { PatrimonioTrab.estado.value = "Nenhuma foto repetida no grupo ✓"; return Result.success() }
                 // a que fica herda os dados da apagada (hash do arquivo do celular, pasta): o backup não sobe de novo
@@ -89,6 +98,11 @@ class PatrimonioWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
                     res.pasta, res.faltando, res.jaNaNuvem, emptyList(), res.repetidasCelular, res.foraDoLugar, res.recuperadas, res.soltas, res.relocalizadas, res.sumiram, res.foraDoGrupo)
                 Patrimonio.ultimo = res; PatrimonioTrab.resultado.value = res
                 PatrimonioTrab.estado.value = "Pronto: $feitos fotos/vídeos repetidos apagados do grupo. Ficou a de melhor qualidade de cada."
+            } else if (modo == PatrimonioTrab.RELATORIO) {
+                aviso("Montando o relatório (só leitura)…")
+                val (arq, linhas) = Relatorio.gerar(applicationContext, res) { aviso(it) }
+                PatrimonioTrab.resumo.value = linhas; PatrimonioTrab.arquivoRelatorio.value = arq
+                PatrimonioTrab.estado.value = "Relatório pronto: ${res.nuvem.size} fotos e vídeos lidos" + (arq?.let { " • salvo em $it" } ?: "") + ". Nada foi mexido."
             } else {
                 PatrimonioTrab.estado.value = "Análise pronta ✓" +
                     (if (res.relocalizadas > 0) " ${res.relocalizadas} itens achados em outro lugar e corrigidos." else "") +
