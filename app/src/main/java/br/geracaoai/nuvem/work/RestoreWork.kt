@@ -105,6 +105,20 @@ object Restore {
         start(c)
     }
 
+    /** Estado no Android: RUNNING, ENQUEUED (esperando), ou null (nada). */
+    fun estadoWork(c: Context): WorkInfo.State? = try {
+        WorkManager.getInstance(c).getWorkInfosForUniqueWork(UNIQUE).get().map { it.state }.let { l ->
+            if (WorkInfo.State.RUNNING in l) WorkInfo.State.RUNNING else if (WorkInfo.State.ENQUEUED in l || WorkInfo.State.BLOCKED in l) WorkInfo.State.ENQUEUED else null }
+    } catch (_: Exception) { null }
+
+    /** Começa já (quando ficou parado esperando na fila do Android). */
+    fun forcar(c: Context) {
+        cancelled = false; pausado.value = false; RestoreStore.pausado = false
+        ensureChannel(c)
+        val b = OneTimeWorkRequestBuilder<RestoreWorker>().setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        WorkManager.getInstance(c).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.REPLACE, b.build())
+    }
+
     fun start(c: Context) {
         cancelled = false
         if (pausado.value) return
@@ -171,6 +185,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         }
 
         fun mudar(key: String, f: (RestoreLogic.Task) -> RestoreLogic.Task) = RestoreStore.atualizar(key, f)
+        mostrar(true)
 
         suspend fun uma(t: RestoreLogic.Task) {
             br.geracaoai.nuvem.data.Uso.esperarLivre(parar = { Restore.parando || isStopped })

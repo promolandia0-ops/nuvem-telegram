@@ -35,7 +35,21 @@ fun RestoreBar(modifier: Modifier = Modifier) {
     val fila by RestoreStore.queue.collectAsStateWithLifecycle()
     val pausado by Restore.pausado.collectAsStateWithLifecycle()
     val pend = remember(fila) { fila.count { it.state == "pending" || it.state == "running" } }
-    val a = (if (pausado) null else and) ?: if (pend > 0) Restore.Andamento(fila.count { it.state == "done" }, fila.size, "Preparando…", 0) else null
+    // sem andamento do trabalho: pergunta ao Android em que pé está (esperando internet, na fila…)
+    var estadoAndroid by remember { mutableStateOf<androidx.work.WorkInfo.State?>(null) }
+    LaunchedEffect(pend > 0, and == null) {
+        while (pend > 0 && and == null) {
+            estadoAndroid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Restore.estadoWork(ctx) }
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+    val parado = and == null && pend > 0 && !pausado && estadoAndroid != androidx.work.WorkInfo.State.RUNNING
+    val a = (if (pausado) null else and) ?: if (pend > 0) Restore.Andamento(fila.count { it.state == "done" }, fila.size,
+        when {
+            estadoAndroid == androidx.work.WorkInfo.State.ENQUEUED -> "Esperando o Android liberar (internet/bateria)…"
+            parado -> "Parado. Toque em Começar."
+            else -> "Preparando…"
+        }, 0) else null
     AnimatedVisibility(a != null, modifier, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
         val x = a ?: return@AnimatedVisibility
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 6.dp) {
@@ -51,7 +65,8 @@ fun RestoreBar(modifier: Modifier = Modifier) {
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (pausado) TextButton({ Restore.continuar(ctx) }) { Text("Continuar") }
+                    if (parado) TextButton({ Restore.forcar(ctx) }) { Text("Começar") }
+                    else if (pausado) TextButton({ Restore.continuar(ctx) }) { Text("Continuar") }
                     else TextButton({ Restore.pausar(ctx) }) { Text("Pausar") }
                     TextButton({ Restore.cancel(ctx) }) { Text("Parar") }
                 }
