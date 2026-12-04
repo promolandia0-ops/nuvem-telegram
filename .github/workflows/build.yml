@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [nuvem-v2, ccr-f1bf92dd-we61zz]
+    branches: [nuvem-v2, ccr-f1bf92dd-we61zz, melhorias-busca]
   workflow_dispatch:
 permissions:
   contents: write
@@ -28,7 +28,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: nuvem-backup-tudo
-          name: Nuvem 1.9.0
+          name: Nuvem 1.18.0
           files: |
             out/nuvem-telegram.apk
             out/version.json

@@ -65,37 +65,42 @@ object Patrimonio {
         }
     }
 
-    /** Todas as mensagens com mídia dos chats (tópico por tópico no grupo). */
+    /** Todas as mensagens com mídia dos chats. Os tópicos do grupo são lidos ao mesmo tempo (4 de cada vez), não um por um. */
     suspend fun lerNuvem(chats: List<Long>, aviso: (String) -> Unit): Pair<List<Peca>, Map<Long, Map<Int, String>>> = withContext(Dispatchers.IO) {
-        val out = ArrayList<Peca>(); val nomes = HashMap<Long, Map<Int, String>>()
+        val out = java.util.Collections.synchronizedList(ArrayList<Peca>()); val nomes = HashMap<Long, Map<Int, String>>()
+        val vagas = Semaphore(4)
         for (chat in chats.distinct().filter { it != 0L }) {
             val tops = runCatching { Topics.list(chat) }.getOrDefault(emptyList())
             val mapa = tops.associate { it.forumTopicId to it.name }
             nomes[chat] = mapa
             val ids = if (tops.isEmpty()) listOf(0) else tops.map { it.forumTopicId }
-            val vistos = HashSet<Long>()
-            for (t in ids) {
-                var from = 0L; var vazias = 0; var paginas = 0
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val r = try {
-                        if (t != 0) Td.send(TdApi.GetForumTopicHistory(chat, t, from, 0, 100), 30_000)
-                        else Td.send(TdApi.GetChatHistory().apply { chatId = chat; fromMessageId = from; offset = 0; limit = 100; onlyLocal = false }, 30_000)
-                    } catch (e: TdException) {
-                        val s = esperaFlood(e)
-                        if (s != null) { delay((s + 1) * 1000L); continue }
-                        break
+            val vistos = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+            coroutineScope {
+                for (t in ids) launch {
+                    vagas.withPermit {
+                        var from = 0L; var vazias = 0; var paginas = 0
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val r = try {
+                                if (t != 0) Td.send(TdApi.GetForumTopicHistory(chat, t, from, 0, 100), 30_000)
+                                else Td.send(TdApi.GetChatHistory().apply { chatId = chat; fromMessageId = from; offset = 0; limit = 100; onlyLocal = false }, 30_000)
+                            } catch (e: TdException) {
+                                val s = esperaFlood(e)
+                                if (s != null) { delay((s + 1) * 1000L); continue }
+                                break
+                            }
+                            val msgs = r.messages ?: emptyArray()
+                            for (m in msgs) if (vistos.add(m.id)) peca(m, mapa)?.let { out += it }
+                            paginas++
+                            aviso("Lendo o Telegram: ${out.size} fotos e vídeos")
+                            if (msgs.isEmpty()) { if (++vazias >= 2) break } else { vazias = 0; from = msgs.last().id }
+                            if (paginas > 2000) break
+                        }
                     }
-                    val msgs = r.messages ?: emptyArray()
-                    for (m in msgs) if (vistos.add(m.id)) peca(m, mapa)?.let { out += it }
-                    paginas++
-                    aviso("Lendo o Telegram: ${out.size} fotos e vídeos")
-                    if (msgs.isEmpty()) { if (++vazias >= 2) break } else { vazias = 0; from = msgs.last().id }
-                    if (paginas > 2000) break
                 }
             }
         }
-        out to nomes
+        ArrayList(out) to nomes
     }
 
     fun esperaFlood(e: TdException): Long? {
@@ -199,6 +204,8 @@ object Patrimonio {
         val recuperadas: Int,
         /** fotos/vídeos soltos (fora de álbum) em tópicos que têm 2 ou mais soltos: dá para juntar em álbum */
         val soltas: Set<Pair<Long, Long>> = emptySet(),
+        /** fotos/vídeos do celular que estão no Telegram, mas só fora do grupo (Mensagens Salvas, canal antigo): o Organizar traz para o grupo */
+        val foraDoGrupo: Int = 0,
     ) {
         val apagarGrupo get() = repetidasGrupo.sumOf { it.size - 1 }
         val apagarCelular get() = repetidasCelular.sumOf { it.size - 1 }
@@ -356,7 +363,9 @@ object Patrimonio {
             .groupBy { it.topico }.values.filter { it.size >= 2 }.flatten().map { it.chat to it.msg }.toHashSet()
         val fora = nuvem.count { p -> precisaMover(p, pasta[p.chat to p.msg] ?: "Outros", destChat, topicos, soltas) }
 
-        Resultado(System.currentTimeMillis(), celular, nuvem, topicos, destChat, pasta, faltando, celNaNuvem.size, repGrupo, repCel, fora, recuperadas, soltas)
+        val noGrupo = casou.filterKeys { it.first == destChat }.values.map { it.id }.toHashSet()
+        val soFora = celNaNuvem.count { it !in noGrupo }
+        Resultado(System.currentTimeMillis(), celular, nuvem, topicos, destChat, pasta, faltando, celNaNuvem.size, repGrupo, repCel, fora, recuperadas, soltas, soFora)
             .also { ultimo = it }
     }
 

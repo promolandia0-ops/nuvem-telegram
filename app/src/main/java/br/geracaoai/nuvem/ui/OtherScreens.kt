@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -366,28 +367,35 @@ fun DupCleanRow() {
     var confirm by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf("") }
-    ListItem(
-        headlineContent = { Text("Apagar duplicadas do Telegram") },
-        supportingContent = { Text(when {
-            deleting -> progress.ifBlank { "Apagando duplicadas…" }
+    val procurar = {
+        scanning = true; result = null; plan = null; progress = "Lendo o Telegram…"
+        scope.launch {
+            try {
+                val p = withContext(Dispatchers.IO) { Repo.scanDuplicates { n -> progress = "Lendo… $n itens" } }
+                plan = p
+                scanHint = p.preview
+                if (p.delete.isNotEmpty()) confirm = true
+            } catch (e: Exception) { result = traduz(e.message) }
+            scanning = false; progress = ""
+        }
+        Unit
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Text(when {
+            deleting -> progress.ifBlank { "Apagando duplicados…" }
             scanning -> progress.ifBlank { "Procurando fotos, vídeos e arquivos repetidos…" }
             result != null -> result!!
             scanHint != null -> scanHint!!
-            else -> "Acha fotos, vídeos e originais repetidos e apaga, deixando a cópia mais antiga."
-        }) },
-        leadingContent = { Icon(Icons.Rounded.ContentCopy, null) },
-        modifier = Modifier.clickable(enabled = !scanning && !deleting) {
-            scanning = true; result = null; plan = null; progress = "Lendo o Telegram…"
-            scope.launch {
-                try {
-                    val p = withContext(Dispatchers.IO) { Repo.scanDuplicates { n -> progress = "Lendo… $n itens" } }
-                    plan = p
-                    scanHint = p.preview
-                    if (p.delete.isNotEmpty()) confirm = true
-                } catch (e: Exception) { result = traduz(e.message) }
-                scanning = false; progress = ""
-            }
-        })
+            else -> "Acha fotos, vídeos e originais repetidos no Telegram e apaga, deixando a cópia mais antiga."
+        }, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(10.dp))
+        if (scanning || deleting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
+        Button(procurar, Modifier.fillMaxWidth().height(56.dp), enabled = !scanning && !deleting,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) {
+            Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
+            Text(if (scanning) "Procurando…" else if (deleting) "Apagando…" else "Procurar e apagar duplicados", fontWeight = FontWeight.SemiBold)
+        }
+    }
     if (confirm && plan != null) {
         val p = plan!!
         AlertDialog(
