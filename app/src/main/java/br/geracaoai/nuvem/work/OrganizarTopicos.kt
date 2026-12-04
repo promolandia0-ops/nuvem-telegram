@@ -69,7 +69,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             val nomeTopico = res.topicos[dest] ?: emptyMap()
             // o que já existe em cada tópico (mesmo arquivo do Telegram): não copia de novo
             val noTopico = HashMap<String, HashSet<String>>()
-            for (p in res.nuvem) if (p.chat == dest) {
+            for (p in res.nuvem) if (p.chat == dest && (p.tipo == Peca.FOTO || p.tipo == Peca.VIDEO)) {   // arquivo (documento) no tópico não conta: tem que estar como foto/vídeo
                 val t = nomeTopico[p.topico]?.lowercase() ?: continue
                 val s = noTopico.getOrPut(t) { HashSet() }
                 if (p.uniq.isNotBlank()) s += "u:" + p.uniq
@@ -84,7 +84,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             val copiar = res.nuvem.filter { p ->
                 val pasta = res.pasta[p.chat to p.msg] ?: return@filter false
                 if (pasta == Patrimonio.PUTARIA || pasta == Topics.ORIGINAIS || pasta == Patrimonio.SEM_PASTA) return@filter false
-                if (p.chat == dest && nomeTopico[p.topico].equals(pasta, true)) return@filter false   // já está no tópico certo
+                if (p.chat == dest && nomeTopico[p.topico].equals(pasta, true) && (p.tipo == Peca.FOTO || p.tipo == Peca.VIDEO || p.tipo == Peca.DOC)) return@filter false   // já está no tópico certo, como foto/vídeo
                 !copiados.tem(p) && !jaEsta(p, pasta)
             }
             if (copiar.isEmpty()) { OrganizarTopicos.estado.value = "Tudo já tem cópia no tópico certo ✓ (nada foi apagado)"; return Result.success() }
@@ -97,8 +97,8 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 val topico = Topics.idFor(dest, pasta)
                 if (topico == 0) { falhou += itens.size; feito += itens.size; continue }
                 val ordem = itens.sortedBy { Db.getCloud(it.chat, it.msg)?.taken?.takeIf { t -> t > 0 } ?: (it.data * 1000L) }
-                val midia = ordem.filter { it.tipo == Peca.FOTO || it.tipo == Peca.VIDEO || it.tipo == Peca.DOC_IMAGEM }
-                val docs = ordem.filter { it.tipo == Peca.DOC || it.tipo == Peca.DOC_VIDEO }
+                val midia = ordem.filter { it.tipo != Peca.DOC }   // vídeo/foto em arquivo também vai como vídeo/foto normal
+                val docs = ordem.filter { it.tipo == Peca.DOC }
                 for (lote in midia.chunked(10)) {
                     if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
                     aviso("$pasta: copiando ${feito + 1}–${feito + lote.size} de $total (nada é apagado)", feito, total)
@@ -127,6 +127,35 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
         } finally { keep.release() }
     }
 
+    private fun nomeDe(p: Peca): String = p.nome.takeIf { it.isNotBlank() }
+        ?: Patrimonio.metaNuvem(p.legenda)?.optString("n")?.takeIf { it.isNotBlank() }
+        ?: Db.getCloud(p.chat, p.msg)?.name?.takeIf { it.isNotBlank() } ?: ""
+
+    /** Vídeo que estava como ARQUIVO: baixa e manda como vídeo normal (abre e toca direto no Telegram). */
+    private fun videoLocal(path: String, id: Long, cap: TdApi.FormattedText): TdApi.InputMessageContent? = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        var dur = 0; var w = 0; var h = 0; var thumb: TdApi.InputThumbnail? = null
+        try {
+            r.setDataSource(path)
+            dur = ((r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt()
+            w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
+            r.getScaledFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)?.let { b ->
+                val dir = File(applicationContext.cacheDir, "organizar").apply { mkdirs() }
+                val f = File(dir, "t_$id.jpg"); FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                thumb = TdApi.InputThumbnail(TdApi.InputFileLocal(f.path), b.width, b.height); b.recycle()
+            }
+        } finally { runCatching { r.release() } }
+        TdApi.InputMessageVideo().apply {
+            video = TdApi.InputVideo().apply {
+                video = TdApi.InputFileLocal(path); duration = dur; width = w; height = h; supportsStreaming = true; thumbnail = thumb
+            }
+            caption = cap
+        }
+    }.getOrNull()
+
     /** Conteúdo novo: foto/vídeo pelo arquivo que já está no Telegram; documento de imagem vira foto. */
     private suspend fun conteudo(p: Peca, legenda: String): TdApi.InputMessageContent? {
         val m = runCatching { Td.send(TdApi.GetMessage(p.chat, p.msg), 20_000) }.getOrNull() ?: return null
@@ -151,8 +180,9 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             }
             is TdApi.MessageDocument -> {
                 val f = c.document.document
-                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 600_000) }.getOrNull() ?: return null
+                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 45 * 60_000L) }.getOrNull() ?: return null
                 if (!baixado.local.isDownloadingCompleted || baixado.local.path.isBlank()) return null
+                if (p.tipo == Peca.DOC_VIDEO || c.document.mimeType.startsWith("video/")) return videoLocal(baixado.local.path, p.msg, cap)
                 val jpg = paraJpeg(baixado.local.path, p.msg) ?: return null
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(jpg.path, o)
                 TdApi.InputMessagePhoto().apply {
@@ -191,7 +221,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 when {
                     t == null -> null
                     t.sendingState == null -> t
-                    else -> withTimeoutOrNull(15 * 60_000L) { Td.awaitSend(t.id) }?.message
+                    else -> withTimeoutOrNull(45 * 60_000L) { Td.awaitSend(t.id) }?.message
                 }
             }
         }.awaitAll()
@@ -199,10 +229,9 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
 
     /** Manda o álbum (até 10) no tópico; devolve a mensagem nova de cada item (null = não foi). */
     private suspend fun enviarAlbum(dest: Long, topico: Int, pasta: String, lote: List<Peca>): List<TdApi.Message?> {
-        val taken = Db.getCloud(lote[0].chat, lote[0].msg)?.taken?.takeIf { it > 0 } ?: (lote[0].data * 1000L)
-        val legenda = Classify.shortCaption(taken, pasta)
+        // legenda limpa: só o nome do arquivo (sem a ficha #nuvem nem hashtags)
         val conts = ArrayList<TdApi.InputMessageContent?>()
-        for (p in lote) conts += conteudo(p, if (conts.none { it != null }) legenda else "")
+        for (p in lote) { aviso("$pasta: preparando ${nomeDe(p)}…"); conts += conteudo(p, nomeDe(p)) }
         val validos = lote.indices.filter { conts[it] != null }
         val out = MutableList<TdApi.Message?>(lote.size) { null }
         if (validos.isEmpty()) return out
@@ -238,7 +267,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 try {
                     val r = Td.send(TdApi.ForwardMessages().apply {
                         chatId = dest; topicId = Topics.topic(topico); fromChatId = chat; messageIds = doChat.map { it.value.msg }.toLongArray()
-                        options = TdApi.MessageSendOptions().apply { disableNotification = true }; sendCopy = true; removeCaption = false
+                        options = TdApi.MessageSendOptions().apply { disableNotification = true }; sendCopy = true; removeCaption = true
                     }, 60_000)
                     val ms = esperarTodas(r.messages.toList())
                     doChat.forEachIndexed { k, iv -> out[iv.index] = ms.getOrNull(k) }
@@ -259,7 +288,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
 class Copiados(c: Context) {
     private val p = c.getSharedPreferences("copiados_topicos", Context.MODE_PRIVATE)
     private val set = HashSet(p.getStringSet("k", emptySet()) ?: emptySet())
-    private fun k(x: Peca) = "${x.chat}:${x.msg}"
+    private fun k(x: Peca) = if (x.tipo == Peca.DOC_VIDEO) "v2:${x.chat}:${x.msg}" else "${x.chat}:${x.msg}"
     fun tem(x: Peca) = k(x) in set
     fun marcar(x: Peca) { set += k(x); p.edit().putStringSet("k", HashSet(set)).apply() }
 }

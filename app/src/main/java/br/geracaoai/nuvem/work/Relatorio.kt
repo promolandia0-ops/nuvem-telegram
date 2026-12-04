@@ -46,7 +46,7 @@ object Relatorio {
             val situacao = when {
                 pasta == Patrimonio.SEM_PASTA -> SITUACAO_SEM
                 pasta == Patrimonio.PUTARIA || pasta == Topics.ORIGINAIS -> SITUACAO_FICA
-                p.chat == r.dest && topico.equals(pasta, true) -> SITUACAO_CERTO
+                p.chat == r.dest && topico.equals(pasta, true) && (p.tipo == Peca.FOTO || p.tipo == Peca.VIDEO || p.tipo == Peca.DOC) -> SITUACAO_CERTO
                 copiados.tem(p) -> SITUACAO_COPIADO
                 else -> SITUACAO_COPIAR
             }
