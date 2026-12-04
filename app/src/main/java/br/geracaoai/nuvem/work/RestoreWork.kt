@@ -149,6 +149,7 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         if (!Td.ready) { Td.init(applicationContext); if (!Td.awaitReady()) return Result.retry() }
         Restore.pausado.value = RestoreStore.pausado
         if (Restore.parando) return Result.success()
+        RestoreStore.pastasDestaVez.clear()
         RestoreStore.load()
         // o que ficou "rodando" de uma vez anterior volta pra fila
         RestoreStore.save(RestoreStore.loadOr().map { if (it.state == "running") it.copy(state = "pending") else it })
@@ -242,6 +243,10 @@ class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 leftover > 0 -> "Restaurados $done. Ainda faltam $leftover."
                 else -> "Pronto! $done ${if (done == 1) "item restaurado" else "itens restaurados"}."
             })
+            .setStyle(NotificationCompat.BigTextStyle().bigText(
+                RestoreStore.pastasDestaVez.entries.sortedByDescending { it.value }.take(6)
+                    .joinToString("\n", prefix = "Onde ficaram:\n") { "• ${it.key} (${it.value})" }
+                    .takeIf { RestoreStore.pastasDestaVez.isNotEmpty() } ?: "Restauração terminada."))
             .setAutoCancel(true)
             .build()
         try { nm?.notify(Restore.NOTIF_ID + 1, end) } catch (_: Exception) {}

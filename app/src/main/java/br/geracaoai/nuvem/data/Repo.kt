@@ -1309,37 +1309,118 @@ object Repo {
         if (br.geracaoai.nuvem.work.Restore.parando) return@withContext false
         val src = downloadOriginal(ci, onProgress, Uso.PRIO_FUNDO) ?: return@withContext false
         val srcFile = File(src)
-        if (!srcFile.isFile) return@withContext false
-        val video = ci.isVideo
-        if (!video && !ci.mime.startsWith("image/")) return@withContext restoreFile(c, ci, srcFile)
-        val rels = listOf(restoreRelativePath(ci), RestoreLogic.mediaRelativePath("", ci.folder, video))
+        if (!srcFile.isFile || srcFile.length() <= 0L) return@withContext false
+        // o formato de verdade manda (não o nome/tipo que veio do Telegram)
+        val cabeca = try { srcFile.inputStream().use { i -> ByteArray(512).let { b -> val n = i.read(b); if (n > 0) b.copyOf(n) else ByteArray(0) } } } catch (_: Exception) { ByteArray(0) }
+        val real = RestoreLogic.tipoReal(cabeca)
+        val video = real?.first?.startsWith("video/") ?: ci.isVideo
+        val foto = real?.first?.startsWith("image/") ?: ci.mime.startsWith("image/")
+        if (!video && !foto) return@withContext restoreFile(c, ci, srcFile)
+        val mime = real?.first ?: ci.mime.ifBlank { if (video) "video/mp4" else "image/jpeg" }
+        val ext = real?.second ?: if (video) "mp4" else "jpg"
+        val nome = RestoreLogic.nomeComExtensao(ci.name.ifBlank { srcFile.name }, ext)
+        if (real != null && (real.first != ci.mime || nome != ci.name)) DiagLog.log("RESTAURAR", "${ci.name}: era '${ci.mime}', na verdade é ${real.first} → salvo como $nome")
+        val rels = listOf(RestoreLogic.mediaRelativePath(ci.path, ci.folder, video), RestoreLogic.mediaRelativePath("", ci.folder, video))
         for (rel in rels.distinct()) {
             val cv = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, ci.name.ifBlank { srcFile.name })
-                put(MediaStore.MediaColumns.MIME_TYPE, ci.mime.ifBlank { if (video) "video/mp4" else "image/jpeg" })
+                put(MediaStore.MediaColumns.DISPLAY_NAME, nome)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
-                put(MediaStore.MediaColumns.DATE_TAKEN, ci.taken)
+                if (ci.taken > 0) put(MediaStore.MediaColumns.DATE_TAKEN, ci.taken)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val coll = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             var uri: android.net.Uri? = null
-            var pending = false
             try {
                 uri = c.contentResolver.insert(coll, cv) ?: continue
-                pending = true
-                c.contentResolver.openOutputStream(uri)!!.use { o -> srcFile.inputStream().use { it.copyTo(o) } }
-                c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-                pending = false
+                c.contentResolver.openOutputStream(uri)!!.use { o -> srcFile.inputStream().use { it.copyTo(o, 256 * 1024) } }
+                // tira do "pendente" (arquivo pendente fica escondido como .pending-… e o gerenciador não mostra)
+                var liberado = false
+                repeat(3) { if (!liberado) liberado = runCatching { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) > 0 }.getOrDefault(false) }
+                val ondeFicou = conferirNoDisco(c, uri, srcFile.length())
+                if (!liberado || ondeFicou == null) {
+                    DiagLog.log("RESTAURAR", "${ci.name}: não ficou certo no disco (liberado=$liberado, caminho=$ondeFicou) — tentando de novo")
+                    runCatching { c.contentResolver.delete(uri, null, null) }
+                    continue
+                }
                 RestoreStore.markKeyDone(ci.chatId, ci.msgId)
+                RestoreStore.anotarPasta(ondeFicou.substringBeforeLast('/').substringAfter("/storage/emulated/0/"))
                 return@withContext true
-            } catch (_: Exception) {
-                if (pending && uri != null) {
-                    try { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) } catch (_: Exception) {}
-                    try { c.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            } catch (e: Exception) {
+                DiagLog.log("RESTAURAR", "${ci.name}: falhou em $rel", e)
+                if (uri != null) {
+                    runCatching { c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }
+                    runCatching { c.contentResolver.delete(uri, null, null) }
                 }
             }
         }
         false
+    }
+
+    /** Confere que o arquivo restaurado existe de verdade no disco, inteiro e sem estar escondido. Devolve o caminho. */
+    @Suppress("DEPRECATION")
+    private fun conferirNoDisco(c: Context, uri: android.net.Uri, tamanho: Long): String? = try {
+        c.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cur ->
+            if (!cur.moveToFirst()) null else {
+                val caminho = cur.getString(0) ?: ""
+                val pend = cur.getInt(2)
+                val f = File(caminho)
+                val nomeOk = !f.name.startsWith(".")
+                val tamOk = !f.canRead() || f.length() == tamanho || cur.getLong(1) == tamanho
+                if (caminho.isNotBlank() && pend == 0 && nomeOk && tamOk) caminho else null
+            }
+        }
+    } catch (_: Exception) { null }
+
+    /**
+     * Confere TUDO que o app já restaurou: libera os que ficaram "pendentes" (escondidos),
+     * corrige a extensão/formato errado e diz em que pastas os arquivos estão.
+     */
+    data class Conserto(val total: Int, val liberados: Int, val renomeados: Int, val apagadosVazios: Int, val pastas: List<Pair<String, Int>>)
+
+    @Suppress("DEPRECATION")
+    suspend fun consertarRestaurados(c: Context, aviso: (String) -> Unit = {}): Conserto = withContext(Dispatchers.IO) {
+        val uriTodos = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val cols = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.SIZE)
+        val args = android.os.Bundle().apply {
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME}=?")
+            putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(c.packageName))
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        var total = 0; var liberados = 0; var renomeados = 0; var vazios = 0
+        val pastas = HashMap<String, Int>()
+        c.contentResolver.query(uriTodos, cols, args, null)?.use { cur ->
+            while (cur.moveToNext()) {
+                total++
+                if (total % 25 == 0) aviso("Conferindo… $total")
+                val id = cur.getLong(0); val caminho = cur.getString(1) ?: ""; val nome = cur.getString(2) ?: ""
+                val mime = cur.getString(3) ?: ""; val pend = cur.getInt(4); val rel = cur.getString(5) ?: ""; val tam = cur.getLong(6)
+                val ehVideo = mime.startsWith("video/")
+                val base = if (ehVideo) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    else if (mime.startsWith("image/")) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else uriTodos
+                val u = android.content.ContentUris.withAppendedId(base, id)
+                if (pend == 1) {
+                    if (tam <= 0L && File(caminho).length() <= 0L) { runCatching { c.contentResolver.delete(u, null, null) }; vazios++; continue }
+                    if (runCatching { c.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }.getOrDefault(0) > 0) liberados++
+                }
+                if (mime.startsWith("video/") || mime.startsWith("image/")) {
+                    val cab = runCatching { c.contentResolver.openInputStream(u)?.use { i -> ByteArray(512).let { b -> val n = i.read(b); if (n > 0) b.copyOf(n) else ByteArray(0) } } }.getOrNull()
+                    val real = cab?.let { RestoreLogic.tipoReal(it) }
+                    if (real != null) {
+                        val novo = RestoreLogic.nomeComExtensao(nome, real.second)
+                        if (novo != nome || real.first != mime) {
+                            val ok = runCatching { c.contentResolver.update(u, ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, novo); put(MediaStore.MediaColumns.MIME_TYPE, real.first) }, null, null) }.getOrDefault(0) > 0
+                            if (ok) { renomeados++; DiagLog.log("CONSERTO", "$nome → $novo (${real.first})") }
+                        }
+                    }
+                }
+                val pasta = rel.trimEnd('/').ifBlank { caminho.substringBeforeLast('/').substringAfter("/storage/emulated/0/") }
+                pastas[pasta] = (pastas[pasta] ?: 0) + 1
+            }
+        }
+        Conserto(total, liberados, renomeados, vazios, pastas.entries.sortedByDescending { it.value }.map { it.key to it.value })
     }
 
     /** Arquivo comum (PDF, ZIP, documento…): volta para o caminho original; se não der, Download/Nuvem/pasta. */

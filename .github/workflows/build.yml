@@ -28,7 +28,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: nuvem-backup-tudo
-          name: Nuvem 1.20.0 (parar tudo, central e diagnóstico)
+          name: Nuvem 1.21.0 (restaurar no formato certo)
           files: |
             out/nuvem-telegram.apk
             out/version.json

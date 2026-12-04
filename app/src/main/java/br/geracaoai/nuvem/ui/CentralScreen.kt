@@ -109,6 +109,30 @@ fun CentralScreen(onBack: () -> Unit) {
                     Button({ Tarefas.pararTudo(ctx); tick++; Toast.makeText(ctx, "Parei tudo.", Toast.LENGTH_SHORT).show() }, Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Parar tudo") }
                 }
+                Cartao("Arquivos restaurados") {
+                    var trabalhando by remember { mutableStateOf(false) }
+                    var msg by remember { mutableStateOf<String?>(null) }
+                    Text("Confere tudo que a Nuvem já restaurou: tira os que ficaram escondidos, corrige formato/extensão errada e mostra em que pasta cada um está.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    msg?.let { Text(it, style = MaterialTheme.typography.bodyMedium); Spacer(Modifier.height(8.dp)) }
+                    Button({
+                        trabalhando = true; msg = "Conferindo…"
+                        scope.launch {
+                            val r = runCatching { br.geracaoai.nuvem.data.Repo.consertarRestaurados(ctx) { msg = it } }.getOrNull()
+                            msg = if (r == null) "Não consegui conferir agora." else buildString {
+                                append("${r.total} arquivos restaurados pela Nuvem.\n")
+                                if (r.liberados > 0) append("✔ ${r.liberados} estavam escondidos e agora aparecem.\n")
+                                if (r.renomeados > 0) append("✔ ${r.renomeados} estavam com formato/extensão errada e foram corrigidos.\n")
+                                if (r.apagadosVazios > 0) append("✔ ${r.apagadosVazios} arquivos vazios (restauração que falhou) apagados.\n")
+                                if (r.liberados + r.renomeados + r.apagadosVazios == 0) append("Nenhum problema encontrado.\n")
+                                if (r.pastas.isNotEmpty()) append("\nOnde estão (procure no gerenciador):\n")
+                                r.pastas.take(12).forEach { (p, n) -> append("• $p ($n)\n") }
+                            }.trim()
+                            trabalhando = false
+                        }
+                    }, Modifier.fillMaxWidth(), enabled = !trabalhando) { Text(if (trabalhando) "Conferindo…" else "Conferir e consertar") }
+                }
                 Cartao("Travadas da tela") {
                     if (travadas.isEmpty()) Text("Nenhuma desde que o app abriu.", style = MaterialTheme.typography.bodyMedium)
                     travadas.takeLast(8).reversed().forEach { t ->

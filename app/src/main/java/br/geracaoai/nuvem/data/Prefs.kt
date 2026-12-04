@@ -151,6 +151,10 @@ object RestoreStore {
 
     fun load() { garantir() }
 
+    /** Pastas onde a restauração desta vez salvou (pra dizer onde achar). */
+    val pastasDestaVez = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    fun anotarPasta(p: String) { pastasDestaVez.merge(p, 1) { a, b -> a + b } }
+
     var pausado: Boolean
         get() = try { own?.getBoolean("pausado", false) ?: false } catch (_: Exception) { false }
         set(v) { try { own?.edit()?.putBoolean("pausado", v)?.apply() } catch (_: Exception) {} }
