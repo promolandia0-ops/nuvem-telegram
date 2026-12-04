@@ -131,9 +131,22 @@ fun PatrimonioCard() {
         }
 
         Button({ PatrimonioTrab.iniciar(ctx, PatrimonioTrab.ANALISAR) }, Modifier.fillMaxWidth(), enabled = !rodando) {
-            Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(8.dp)); Text(if (res == null) "Analisar tudo" else "Analisar de novo")
+            Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(8.dp)); Text(if (res == null) "1. Analisar tudo" else "1. Analisar de novo")
         }
         if (rodando) TextButton({ PatrimonioTrab.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar") }
+        // Sempre à vista (não precisa analisar antes: os dois analisam sozinhos se precisar)
+        // Relatório: só lê, não mexe em nada
+        OutlinedButton({ PatrimonioTrab.iniciar(ctx, PatrimonioTrab.RELATORIO) }, Modifier.fillMaxWidth(), enabled = !rodando) {
+            Icon(Icons.Rounded.Description, null); Spacer(Modifier.width(8.dp)); Text("2. Gerar relatório (só leitura)")
+        }
+        // Copiar cada foto/vídeo para o tópico da pasta dele: a original fica onde está
+        Button({ confirmaOrg = true }, Modifier.fillMaxWidth(), enabled = !rodando) {
+            Icon(Icons.Rounded.FolderCopy, null); Spacer(Modifier.width(8.dp)); Text("3. Copiar para o tópico de cada pasta (não apaga nada)")
+        }
+        org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de copiar") }
+        Text("Excluir duplicadas está desligado por segurança: nada é apagado do Telegram.", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         res?.let { r ->
             // Manda exatamente o que falta, de QUALQUER pasta do celular (não só das pastas marcadas no backup).
             if (r.totalFaltando > 0) Button({
@@ -144,18 +157,6 @@ fun PatrimonioCard() {
             }, Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Verde, contentColor = Color.White)) {
                 Icon(Icons.Rounded.CloudUpload, null); Spacer(Modifier.width(8.dp)); Text("Enviar o que falta para o grupo (${r.totalFaltando})")
             }
-            // Relatório: só lê, não mexe em nada
-            OutlinedButton({ PatrimonioTrab.iniciar(ctx, PatrimonioTrab.RELATORIO) }, Modifier.fillMaxWidth(), enabled = !rodando) {
-                Icon(Icons.Rounded.Description, null); Spacer(Modifier.width(8.dp)); Text("Gerar relatório (só leitura)")
-            }
-            // Copiar cada foto/vídeo para o tópico da pasta dele: a original fica onde está
-            Button({ confirmaOrg = true }, Modifier.fillMaxWidth(), enabled = !rodando) {
-                Icon(Icons.Rounded.FolderCopy, null); Spacer(Modifier.width(8.dp)); Text("Copiar para o tópico de cada pasta (não apaga nada)")
-            }
-            org?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (org?.let { st -> listOf("Parado", "Pronto", "Tudo já", "Telegram não").none { st.startsWith(it) } } == true) TextButton({ OrganizarTopicos.cancelar(ctx) }, Modifier.fillMaxWidth()) { Text("Parar de copiar") }
-            Text("Excluir duplicadas está desligado por segurança: nada é apagado do Telegram.", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
             msgCel?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }

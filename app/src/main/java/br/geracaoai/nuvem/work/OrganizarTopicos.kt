@@ -103,6 +103,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                     if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
                     aviso("$pasta: copiando ${feito + 1}–${feito + lote.size} de $total (nada é apagado)", feito, total)
                     val novos = enviarAlbum(dest, topico, pasta, lote)
+                    limparCache()
                     lote.forEachIndexed { i, p -> if (novos.getOrNull(i) != null) { copiados.marcar(p); ok++ } else falhou++ }
                     feito += lote.size
                 }
@@ -125,6 +126,13 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             OrganizarTopicos.estado.value = "Pausa: ${e.message ?: "erro"}. Continua sozinho em 1 min."
             return Result.retry()
         } finally { keep.release() }
+    }
+
+    /** Arquivos que esta tarefa baixou só para reenviar como foto/vídeo: o cache local é limpo depois (o celular não enche). */
+    private val baixados = ArrayList<Int>()
+    private suspend fun limparCache() {
+        for (id in baixados) runCatching { Td.send(TdApi.DeleteFile(id), 15_000) }   // DeleteFile = só o arquivo local do cache do Telegram
+        baixados.clear()
     }
 
     private fun nomeDe(p: Peca): String = p.nome.takeIf { it.isNotBlank() }
@@ -182,6 +190,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 val f = c.document.document
                 val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 45 * 60_000L) }.getOrNull() ?: return null
                 if (!baixado.local.isDownloadingCompleted || baixado.local.path.isBlank()) return null
+                if (!f.local.isDownloadingCompleted) baixados += f.id   // só a cópia temporária que baixamos agora (não mexe em mensagem)
                 if (p.tipo == Peca.DOC_VIDEO || c.document.mimeType.startsWith("video/")) return videoLocal(baixado.local.path, p.msg, cap)
                 val jpg = paraJpeg(baixado.local.path, p.msg) ?: return null
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(jpg.path, o)

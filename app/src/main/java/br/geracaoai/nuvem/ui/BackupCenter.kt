@@ -337,6 +337,7 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                         }
                     }
                 }
+                item(key = "patrimonio") { PatrimonioCard() }
                 item(key = "batt") { SamsungBatteryCard() }
                 item(key = "fail") { FailedUploadsCard() }
                 item(key = "restq") { RestoreQueueCard() }
@@ -435,8 +436,6 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                         }
                     }
                 }
-
-                item(key = "patrimonio") { PatrimonioCard() }
 
                 item(key = "h_when") { SectionTitle("Quando") }
                 item(key = "when") {
