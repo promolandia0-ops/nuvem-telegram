@@ -40,7 +40,7 @@ object Relatorio {
         val ordem = r.nuvem.sortedWith(compareBy({ if ((r.pasta[it.chat to it.msg] ?: "").contains("pamela", true)) 0 else 1 }, { r.pasta[it.chat to it.msg] ?: "" }, { it.data }))
         for (p in ordem) {
             val k = p.chat to p.msg
-            val pasta = r.pasta[k] ?: Patrimonio.SEM_PASTA
+            val pasta = Patrimonio.pastaFinal(r, p) ?: Patrimonio.SEM_PASTA
             val topico = r.topicos[p.chat]?.get(p.topico) ?: ""
             val ci = Db.getCloud(p.chat, p.msg)
             val situacao = when {

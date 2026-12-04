@@ -102,7 +102,9 @@ object Restore {
         RestoreStore.enqueue(items.map { RestoreLogic.fromCloud(it) })
         val l = RestoreStore.loadOr()
         andamento.value = Andamento(RestoreLogic.doneCount(l), l.size, "Preparando…", 0)
-        start(c)
+        // tocou em Restaurar: começa AGORA (se tinha uma tarefa travada/esperando, ela é trocada; a fila fica guardada)
+        ensureChannel(c)
+        WorkManager.getInstance(c).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.REPLACE, pedido())
     }
 
     /** Estado no Android: RUNNING, ENQUEUED (esperando), ou null (nada). */
@@ -119,14 +121,18 @@ object Restore {
         WorkManager.getInstance(c).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.REPLACE, b.build())
     }
 
+    private fun pedido() = OneTimeWorkRequestBuilder<RestoreWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        // se faltar algo, tenta de novo em 30 s (antes dobrava a espera e podia ficar horas parado)
+        .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 30, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     fun start(c: Context) {
         cancelled = false
         if (pausado.value) return
         ensureChannel(c)
-        val b = OneTimeWorkRequestBuilder<RestoreWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        WorkManager.getInstance(c).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.KEEP, b.build())
+        WorkManager.getInstance(c).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.KEEP, pedido())
     }
 }
 

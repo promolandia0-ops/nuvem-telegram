@@ -37,7 +37,7 @@ data class FotoCel(
  */
 object Patrimonio {
     /** Tópicos que não são pasta do celular. */
-    val TOPICOS_DE_TIPO = setOf("fotos", "vídeos", "videos", "arquivos", "outros", "general", "geral", "mega")
+    val TOPICOS_DE_TIPO = setOf("fotos", "vídeos", "videos", "arquivos", "outros", "general", "geral")
     const val PUTARIA = "Putaria"
     /** Não deu para saber de que pasta veio: não é copiado para lugar nenhum, só aparece no relatório. */
     const val SEM_PASTA = "Sem pasta (conferir)"
@@ -204,6 +204,34 @@ object Patrimonio {
             ?: m.optString("p").replace("\\/", "/").trimEnd('/').substringBeforeLast('/', "").substringAfterLast('/').ifBlank { null }
             ?: return null
         return f.takeIf { it != ORIGINALS_FOLDER && it != WATCHED_FOLDER && it.lowercase() !in TOPICOS_DE_TIPO }
+    }
+
+    /**
+     * Pasta pelo que está ESCRITO no item (nome do arquivo, legenda, ficha #nuvem, caminho no celular):
+     * Pamela → "Pamela vadia", Snapchat → "Snapchat", Status → "Status", Mega → "Mega".
+     */
+    fun pastaPorPalavra(vararg textos: String?): String? {
+        val t = textos.filterNotNull().joinToString(" ").lowercase()
+        return when {
+            "pamela" in t -> "Pamela vadia"
+            "snapchat" in t -> "Snapchat"
+            "status" in t -> "Status"
+            Regex("(^|[^a-z])mega([^a-z]|$)").containsMatchIn(t) -> "Mega"
+            else -> null
+        }
+    }
+
+    /** Pasta final de um item: a palavra escrita nele manda; senão a pasta que a análise achou. */
+    fun pastaFinal(r: Resultado, p: Peca): String? {
+        val base = r.pasta[p.chat to p.msg]
+        if (base == PUTARIA) return base
+        val ci = Db.getCloud(p.chat, p.msg)
+        val meta = metaNuvem(p.legenda)
+        val palavra = pastaPorPalavra(p.nome, p.legenda, ci?.name, ci?.folder, ci?.path, meta?.optString("f"), meta?.optString("p"))
+            ?: return base
+        // a análise já achou uma pasta com a mesma palavra (ex.: "Pamela vadia 2", "WhatsApp Status"): fica a dela
+        if (base != null && base != SEM_PASTA && base != Topics.ORIGINAIS && pastaPorPalavra(base) == palavra) return base
+        return palavra
     }
 
     /** "Impressão digital" do arquivo: do banco do app ou da ficha #nuvem. */

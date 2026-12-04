@@ -32,7 +32,7 @@ object OrganizarTopicos {
     val estado = MutableStateFlow<String?>(null)
 
     fun iniciar(c: Context) {
-        WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.KEEP,
+        WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<OrganizarWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 1, java.util.concurrent.TimeUnit.MINUTES).build())
         estado.value = "Começando…"
@@ -81,41 +81,39 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 return (p.uniq.isNotBlank() && "u:" + p.uniq in s) || ((p.tipo == Peca.VIDEO || p.tipo == Peca.DOC_VIDEO) && "v:${p.bytes}:${p.dur}" in s) ||
                     (Patrimonio.hashDe(p)?.let { "h:$it" in s } == true)
             }
+            val pastaDe = HashMap<Pair<Long, Long>, String>()
             val copiar = res.nuvem.filter { p ->
-                val pasta = res.pasta[p.chat to p.msg] ?: return@filter false
+                val pasta = Patrimonio.pastaFinal(res, p) ?: return@filter false
                 if (pasta == Patrimonio.PUTARIA || pasta == Topics.ORIGINAIS || pasta == Patrimonio.SEM_PASTA) return@filter false
                 if (p.chat == dest && nomeTopico[p.topico].equals(pasta, true) && (p.tipo == Peca.FOTO || p.tipo == Peca.VIDEO || p.tipo == Peca.DOC)) return@filter false   // já está no tópico certo, como foto/vídeo
-                !copiados.tem(p) && !jaEsta(p, pasta)
+                if (copiados.tem(p) || jaEsta(p, pasta)) return@filter false
+                pastaDe[p.chat to p.msg] = pasta; true
             }
             if (copiar.isEmpty()) { OrganizarTopicos.estado.value = "Tudo já tem cópia no tópico certo ✓ (nada foi apagado)"; return Result.success() }
             val total = copiar.size
             var feito = 0; var ok = 0; var falhou = 0
-            // Pamela primeiro; depois as pastas em ordem alfabética
-            val porPasta = copiar.groupBy { res.pasta[it.chat to it.msg]!! }.entries
-                .sortedWith(compareBy<Map.Entry<String, List<Peca>>>({ if (it.key.contains("pamela", true)) 0 else 1 }, { it.key.lowercase() }))
-            for ((pasta, itens) in porPasta) {
-                val topico = Topics.idFor(dest, pasta)
-                if (topico == 0) { falhou += itens.size; feito += itens.size; continue }
-                val ordem = itens.sortedBy { Db.getCloud(it.chat, it.msg)?.taken?.takeIf { t -> t > 0 } ?: (it.data * 1000L) }
-                val midia = ordem.filter { it.tipo != Peca.DOC }   // vídeo/foto em arquivo também vai como vídeo/foto normal
-                val docs = ordem.filter { it.tipo == Peca.DOC }
-                for (lote in midia.chunked(10)) {
-                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
-                    aviso("$pasta: copiando ${feito + 1}–${feito + lote.size} de $total (nada é apagado)", feito, total)
-                    val novos = enviarAlbum(dest, topico, pasta, lote)
-                    limparCache()
-                    lote.forEachIndexed { i, p -> if (novos.getOrNull(i) != null) { copiados.marcar(p); ok++ } else falhou++ }
-                    feito += lote.size
-                }
-                for (lote in docs.chunked(10)) {
-                    if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
-                    aviso("$pasta: copiando arquivos ${feito + 1}–${feito + lote.size} de $total", feito, total)
-                    val novos = copiarDocs(dest, topico, lote)
-                    lote.forEachIndexed { i, p -> if (novos.getOrNull(i) != null) { copiados.marcar(p); ok++ } else falhou++ }
-                    feito += lote.size
-                }
-                File(applicationContext.cacheDir, "organizar").listFiles()?.forEach { it.delete() }
+            // UM DE CADA VEZ: primeiro o que está nas Mensagens Salvas (recentes), Pamela primeiro, depois as outras pastas
+            val salvas = runCatching { Localizador.mensagensSalvas() }.getOrDefault(0L)
+            val ordem = copiar.sortedWith(compareBy<Peca>(
+                { if (it.chat == salvas) 0 else 1 },
+                { if (pastaDe[it.chat to it.msg]!!.contains("pamela", true)) 0 else 1 },
+                { pastaDe[it.chat to it.msg]!!.lowercase() },
+                { it.data }))
+            val topicoDe = HashMap<String, Int>()
+            for (p in ordem) {
+                if (isStopped) { OrganizarTopicos.estado.value = "Parado: $ok copiados (nada foi apagado)"; return Result.success() }
+                val pasta = pastaDe[p.chat to p.msg]!!
+                val topico = topicoDe.getOrPut(pasta) { Topics.idFor(dest, pasta) }
+                feito++
+                val nome = nomeDe(p).ifBlank { "item ${p.msg}" }
+                if (topico == 0) { falhou++; continue }
+                aviso("$pasta: $feito de $total • $nome", feito, total)
+                val novo = withTimeoutOrNull(40 * 60_000L) { copiarUm(dest, topico, pasta, p, "$pasta: $feito de $total • $nome") }
+                limparCache()
+                if (novo != null) { copiados.marcar(p); ok++ }
+                else { falhou++; DiagLog.log("ORGANIZAR", "$nome → $pasta: não foi agora") }
             }
+            File(applicationContext.cacheDir, "organizar").listFiles()?.forEach { it.delete() }
             Patrimonio.ultimo = null
             Localizador.esquecer()
             OrganizarTopicos.estado.value = "Pronto: $ok cópias nos tópicos certos. Nada foi apagado." +
@@ -165,7 +163,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
     }.getOrNull()
 
     /** Conteúdo novo: foto/vídeo pelo arquivo que já está no Telegram; documento de imagem vira foto. */
-    private suspend fun conteudo(p: Peca, legenda: String): TdApi.InputMessageContent? {
+    private suspend fun conteudo(p: Peca, legenda: String, rotulo: String = ""): TdApi.InputMessageContent? {
         val m = runCatching { Td.send(TdApi.GetMessage(p.chat, p.msg), 20_000) }.getOrNull() ?: return null
         val cap = TdApi.FormattedText(legenda, emptyArray())
         return when (val c = m.content) {
@@ -188,7 +186,7 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
             }
             is TdApi.MessageDocument -> {
                 val f = c.document.document
-                val baixado = runCatching { Td.send(TdApi.DownloadFile(f.id, 1, 0, 0, true), 45 * 60_000L) }.getOrNull() ?: return null
+                val baixado = baixar(f, rotulo) ?: return null
                 if (!baixado.local.isDownloadingCompleted || baixado.local.path.isBlank()) return null
                 if (!f.local.isDownloadingCompleted) baixados += f.id   // só a cópia temporária que baixamos agora (não mexe em mensagem)
                 if (p.tipo == Peca.DOC_VIDEO || c.document.mimeType.startsWith("video/")) return videoLocal(baixado.local.path, p.msg, cap)
@@ -234,6 +232,47 @@ class OrganizarWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             }
         }.awaitAll()
+    }
+
+    /** Copia UM item para o tópico (foto/vídeo como foto/vídeo normal; outro arquivo como arquivo). null = não foi. */
+    private suspend fun copiarUm(dest: Long, topico: Int, pasta: String, p: Peca, rotulo: String): TdApi.Message? {
+        if (p.tipo == Peca.DOC) return copiarDocs(dest, topico, listOf(p)).firstOrNull()
+        val cont = conteudo(p, nomeDe(p), rotulo) ?: return null
+        var tentativa = 0
+        while (true) {
+            try {
+                val tmp = Td.send(TdApi.SendMessage().apply {
+                    chatId = dest; topicId = Topics.topic(topico); inputMessageContent = cont
+                    options = TdApi.MessageSendOptions().apply { disableNotification = true }
+                }, 60_000)
+                aviso("$rotulo • enviando…")
+                return esperarTodas(listOf(tmp)).firstOrNull()
+            } catch (e: TdException) {
+                val s = Patrimonio.esperaFlood(e)
+                if (s != null && tentativa++ < 8) { aviso("O Telegram pediu uma pausa de $s s…"); delay((s + 1) * 1000L); continue }
+                if (tentativa++ < 2) { delay(3000); continue }
+                return null
+            }
+        }
+    }
+
+    /** Baixa o arquivo mostrando a %; se ficar parado 2 min sem andar, desiste deste (vai para o próximo). */
+    private suspend fun baixar(f: TdApi.File, rotulo: String): TdApi.File? {
+        runCatching { Td.send(TdApi.DownloadFile(f.id, 32, 0, 0, false), 20_000) }.onFailure { return null }
+        var ultimo = -1L; var desde = System.currentTimeMillis()
+        while (!isStopped) {
+            val g = runCatching { Td.send(TdApi.GetFile(f.id), 15_000) }.getOrNull()
+            if (g != null) {
+                if (g.local.isDownloadingCompleted && g.local.path.isNotBlank()) return g
+                val tam = maxOf(g.size, g.expectedSize, 1L)
+                if (g.local.downloadedSize != ultimo) { ultimo = g.local.downloadedSize; desde = System.currentTimeMillis() }
+                aviso("$rotulo • baixando ${g.local.downloadedSize * 100 / tam}%")
+                if (!g.local.isDownloadingActive) runCatching { Td.send(TdApi.DownloadFile(f.id, 32, 0, 0, false), 20_000) }
+            }
+            if (System.currentTimeMillis() - desde > 120_000) { runCatching { Td.send(TdApi.CancelDownloadFile(f.id, false), 5_000) }; return null }
+            delay(1000)
+        }
+        return null
     }
 
     /** Manda o álbum (até 10) no tópico; devolve a mensagem nova de cada item (null = não foi). */

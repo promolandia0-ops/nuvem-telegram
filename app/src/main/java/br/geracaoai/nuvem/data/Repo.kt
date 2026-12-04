@@ -1385,7 +1385,7 @@ object Repo {
     /** Restaura para a pasta original, se der; senão Pictures/Movies/Restaurados/álbum. */
     suspend fun restore(c: Context, ci: CloudItem, onProgress: ((Float) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
         if (br.geracaoai.nuvem.work.Restore.parando) return@withContext false
-        val src = downloadOriginal(ci, onProgress, Uso.PRIO_FUNDO) ?: return@withContext false
+        val src = downloadOriginal(ci, onProgress, 16) ?: return@withContext false   // você mandou restaurar: na frente das miniaturas
         val srcFile = File(src)
         if (!srcFile.isFile || srcFile.length() <= 0L) return@withContext false
         // o formato de verdade manda (não o nome/tipo que veio do Telegram)
