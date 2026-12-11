@@ -131,6 +131,7 @@ fun MainShell(onLogout: () -> Unit) {
                         0 -> GalleryScreen(null, mode = 0, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
                         1 -> GalleryScreen(null, mode = 1, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
                         2 -> AlbumsTab(acts, banner = { BackupBanner(openBackup) }, onBrowseFolder = { browseFolder = it }, onOpen = openViewer)
+                        4 -> DupScreen()
                         else -> FilesScreen(acts, openViewer, banner = { BackupBanner(openBackup) }, onSpace = { overlay = "space" })
                     }
                 }

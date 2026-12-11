@@ -209,6 +209,7 @@ fun NvNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifi
         Tab("Vídeos", Icons.Rounded.VideoLibrary, 1),
         Tab("Álbuns", Icons.Rounded.PhotoAlbum, 2),
         Tab("Arquivos", Icons.Rounded.Folder, 3),
+        Tab("Duplicadas", Icons.Rounded.ContentCopy, 4),
     )
     NavigationBar(modifier, containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         tabs.forEach { tab ->

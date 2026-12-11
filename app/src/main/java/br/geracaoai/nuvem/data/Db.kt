@@ -103,6 +103,9 @@ object Db {
     fun seen(k: String) = db.rawQuery("SELECT 1 FROM watched_seen WHERE k=?", arrayOf(k)).use { it.moveToFirst() }
     fun markSeen(k: String) { db.insertWithOnConflict("watched_seen", null, ContentValues().apply { put("k", k); put("at", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE) }
 
+    /** Todo o índice da nuvem (sem miniaturas), de todos os chats. Usado na busca rápida de duplicadas. */
+    fun allCloudEverywhere(): List<CloudItem> = query("1=1", emptyArray())
+
     private val liteCols = arrayOf("msg_id", "chat_id", "name", "mime", "size", "taken", "folder", "path", "hash", "uniq")
     private fun query(where: String, args: Array<String>, includeMini: Boolean = false): List<CloudItem> {
         val cols = if (includeMini) null else liteCols

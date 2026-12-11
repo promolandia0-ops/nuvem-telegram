@@ -1720,6 +1720,98 @@ object Repo {
         out
     }
 
+    /** Prévia instantânea: monta as duplicadas a partir do índice salvo no celular, sem ir ao Telegram. */
+    fun dupItemsFromDb(): List<DupItem> = try {
+        Db.allCloudEverywhere().map { ci ->
+            DupItem(ci.msgId, ci.chatId, ci.name, ci.mime, ci.size, ci.taken, (ci.taken / 1000L).toInt(), ci.folder, ci.hash,
+                ci.uniqueId, ci.folder == ORIGINALS_FOLDER)
+        }
+    } catch (_: Exception) { emptyList() }
+
+    /**
+     * Lê o Telegram inteiro bem mais rápido: vários tópicos/chats ao mesmo tempo (antes era um de cada vez).
+     * Pula o syncIndex (a própria varredura já traz tudo).
+     */
+    suspend fun collectDupItemsFast(paralelo: Int = 6, onProgress: ((Int) -> Unit)? = null): List<DupItem> = withContext(Dispatchers.IO) {
+        val out = java.util.concurrent.ConcurrentLinkedQueue<DupItem>()
+        val total = java.util.concurrent.atomic.AtomicInteger(0)
+        val chats = (listOf(Prefs.chatId) + Prefs.allKnownChats()).filter { it != 0L }.distinct()
+        val jobs = ArrayList<Pair<Long, Int>>()
+        for (chat in chats) {
+            val topics = try { Topics.list(chat) } catch (_: Exception) { emptyList() }
+            if (topics.isEmpty()) jobs += chat to 0 else {
+                topics.forEach { jobs += chat to it.forumTopicId }
+                jobs += chat to 0   // mensagens fora dos tópicos (Geral)
+            }
+        }
+        val sem = kotlinx.coroutines.sync.Semaphore(paralelo.coerceIn(1, 12))
+        val vistos = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        coroutineScope {
+            jobs.map { (chat, topicId) ->
+                async {
+                    sem.withPermit {
+                        var from = 0L; var emptyRounds = 0; var pages = 0
+                        while (isActive) {
+                            val r = try {
+                                if (topicId != 0) Td.send(TdApi.GetForumTopicHistory(chat, topicId, from, 0, 100), 30_000)
+                                else Td.send(TdApi.GetChatHistory().apply { chatId = chat; fromMessageId = from; offset = 0; limit = 100; onlyLocal = false }, 30_000)
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                            } catch (e: TdException) {
+                                val sec = floodWaitSeconds(e.message)
+                                if (sec != null) { delay((sec + 1) * 1000L); continue }
+                                if (e.code == 408 && from == 0L && pages == 0) break else throw e
+                            }
+                            val msgs = r.messages ?: emptyArray()
+                            for (m in msgs) toDupItem(m)?.let { if (vistos.add("${it.chatId}:${it.msgId}")) { out += it; total.incrementAndGet() } }
+                            onProgress?.invoke(total.get())
+                            val s = ChatHistoryWalk.next(from, emptyRounds, msgs.map { it.id }.toLongArray(), true, 0, pages)
+                            from = s.nextFromId; emptyRounds = s.emptyRounds; pages = s.pages
+                            if (s.done) break
+                        }
+                    }
+                }
+            }.forEach { it.await() }
+        }
+        out.toList()
+    }
+
+    /**
+     * Apaga só o que o usuário marcou. Segurança: nunca apaga todas as cópias de um grupo
+     * (se tudo de um grupo estiver marcado, a mais antiga fica).
+     */
+    suspend fun deleteSelectedDups(groups: List<List<DupItem>>, selected: Set<String>, onProgress: ((Int, Int) -> Unit)? = null): Int = withContext(Dispatchers.IO) {
+        val alvo = ArrayList<DupItem>()
+        for (g in groups) {
+            val marcados = g.filter { "${it.chatId}:${it.msgId}" in selected }
+            if (marcados.isEmpty()) continue
+            alvo += if (marcados.size >= g.size) marcados.sortedWith(Dedup::olderFirst).drop(1) else marcados
+        }
+        val byChat = alvo.groupBy { it.chatId }
+        var done = 0
+        val total = alvo.size
+        for ((chat, items) in byChat) {
+            for (chunk in items.map { it.msgId }.distinct().chunked(100)) {
+                var tries = 0
+                while (tries < 6) {
+                    try {
+                        Td.send(TdApi.DeleteMessages(chat, chunk.toLongArray(), true), 30_000)
+                        break
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                    } catch (e: TdException) {
+                        val sec = floodWaitSeconds(e.message) ?: if (e.code == 429) 5 else null
+                        if (sec != null) { delay((sec + 1) * 1000L); tries++ } else throw e
+                    }
+                }
+                for (id in chunk) try { Db.deleteCloud(chat, id) } catch (_: Exception) {}
+                done += chunk.size
+                onProgress?.invoke(done, total)
+            }
+        }
+        for (chat in byChat.keys) try { pushIndex(chat) } catch (_: Exception) {}
+        Db.bump()
+        done
+    }
+
     suspend fun scanDuplicates(onProgress: ((Int) -> Unit)? = null): DupPlan =
         Dedup.plan(collectDupItems(onProgress))
 

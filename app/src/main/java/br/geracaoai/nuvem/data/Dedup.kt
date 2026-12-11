@@ -93,6 +93,24 @@ object Dedup {
         return DupPlan(keep, delete)
     }
 
+    /**
+     * Grupos de cópias repetidas (2+ itens), qualquer tipo de arquivo. Em cada grupo, primeiro vem o que fica
+     * (o mais antigo), depois as cópias. Grupos que liberam mais espaço vêm primeiro.
+     */
+    fun groups(items: List<DupItem>): List<List<DupItem>> {
+        val p = plan(items)
+        val keepKeys = p.keep.map { it.chatId to it.msgId }.toHashSet()
+        val g = LinkedHashMap<String, ArrayList<DupItem>>()
+        for (i in items) { val k = groupKey(i) ?: continue; g.getOrPut(k) { ArrayList() } += i }
+        return g.values.filter { it.size > 1 }
+            .map { grp -> grp.distinctBy { it.chatId to it.msgId }.sortedWith(compareBy<DupItem>({ (it.chatId to it.msgId) !in keepKeys }).thenComparator { a, b -> olderFirst(a, b) }) }
+            .filter { it.size > 1 }
+            .sortedByDescending { grp -> grp.drop(1).sumOf { it.size.coerceAtLeast(0) } }
+    }
+
+    /** O que já vem marcado pra apagar: as cópias que o plano manda apagar. */
+    fun defaultSelection(items: List<DupItem>): Set<String> = plan(items).delete.map { "${it.chatId}:${it.msgId}" }.toSet()
+
     /** Evita enfileirar o mesmo hash duas vezes no mesmo backup (ex.: foto na Câmera e no WhatsApp). */
     fun claimHash(seen: MutableSet<String>, hash: String, size: Long): Boolean {
         if (hash.isBlank()) return true
