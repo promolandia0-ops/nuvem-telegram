@@ -173,7 +173,7 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                                     }
                                 }
                             }
-                            if (escolhido >= 0 || candidatos.size == 1) Text("Rosto escolhido. Agora escolha o tópico abaixo e toque em \"Procurar no meu backup\": os vídeos achados aparecem embaixo, é só tocar pra assistir.",
+                            if (escolhido >= 0 || candidatos.size == 1) Text("Rosto escolhido. Agora escolha o tópico abaixo e toque em \"Procurar\": os vídeos achados aparecem embaixo, é só tocar pra assistir.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         } else if (temPessoa && refs.isEmpty()) {
                             Spacer(Modifier.height(6.dp))
@@ -205,7 +205,7 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                                 else -> { selecionados = emptySet(); BuscaRosto.iniciar(app, e, funda) }
                             }
                         }, Modifier.fillMaxWidth().height(52.dp), enabled = !analisando) {
-                            Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(8.dp)); Text("Procurar no meu backup", fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(8.dp)); Text(onde?.let { "Procurar em ${it.rotulo}" } ?: "Escolher grupo e procurar", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (rodando) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                         estado?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp)) }
