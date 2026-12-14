@@ -17,15 +17,27 @@ data class DupItem(
     val hash: String,
     val uniqueId: String,
     val isOriginal: Boolean,
+    /** Assinatura visual (16×16) da prévia minúscula do Telegram; null = sem prévia. */
+    val fina: ByteArray? = null,
+    /** Largura/altura da prévia (para não comparar foto em pé com foto deitada). */
+    val w: Int = 0,
+    val h: Int = 0,
 ) {
     val isVideo get() = mime.startsWith("video/")
     val isPhoto get() = mime.startsWith("image/")
     val isDoc get() = !isVideo && !isPhoto
 }
 
+/** Um arquivo repetido: [fica] = a cópia que ficaria (e o original dela), [sobra] = as cópias a mais. */
+data class DupGrupo(val fica: List<DupItem>, val sobra: List<DupItem>) {
+    val principal get() = fica.firstOrNull { !it.isOriginal } ?: fica.first()
+    val bytesSobra get() = sobra.sumOf { it.size.coerceAtLeast(0) }
+}
+
 data class DupPlan(
     val keep: List<DupItem>,
     val delete: List<DupItem>,
+    val grupos: List<DupGrupo> = emptyList(),
 ) {
     val deleteCount get() = delete.size
     val deleteBytes get() = delete.sumOf { it.size.coerceAtLeast(0) }
@@ -63,34 +75,140 @@ object Dedup {
         return a.msgId.compareTo(b.msgId)
     }
 
+    /** Nome sem extensão e sem o " (1)" que o Android acrescenta ao restaurar, em minúsculas. */
+    fun nomeBase(name: String): String {
+        var n = name.trim().lowercase()
+        val dot = n.lastIndexOf('.')
+        if (dot > 0 && n.length - dot in 2..6) n = n.substring(0, dot)
+        n = n.replace(Regex("\\s*\\(\\d{1,3}\\)$"), "").replace(Regex("[-_ ](copy|copia|cópia)$"), "").trim()
+        return n
+    }
+
+    private val NOMES_VAZIOS = setOf("item", "image", "imagem", "photo", "foto", "video", "vídeo", "file", "arquivo",
+        "document", "documento", "download", "unnamed", "sem nome", "media", "mídia")
+
+    /** Nome serve para juntar cópias (não é vazio nem genérico tipo "foto"). */
+    fun nomeServe(base: String) = base.length >= 3 && base !in NOMES_VAZIOS
+
+    private fun tipo(i: DupItem) = if (i.isVideo) 'v' else if (i.isPhoto) 'f' else 'd'
+
+    /** Mesma data da foto/vídeo (o restaurar guarda a data original, então a cópia restaurada tem a mesma). */
+    const val TEMPO_MS = 2_000L
+    /** Prévias do Telegram são borradas: com o mesmo nome e a mesma data, 0,97 já é a mesma imagem. */
+    const val VISUAL_COM_NOME = 0.97f
+    /** Sem o mesmo nome, só junta se for praticamente idêntica. */
+    const val VISUAL_SO = 0.990f
+    /** Abaixo disso as imagens são diferentes de certeza: nunca junta. */
+    const val VISUAL_DIFERENTE = 0.90f
+
+    private fun tempoPerto(a: DupItem, b: DupItem) = a.taken > 0 && b.taken > 0 && kotlin.math.abs(a.taken - b.taken) <= TEMPO_MS
+    private fun semData(a: DupItem, b: DupItem) = a.taken <= 0 || b.taken <= 0
+    private fun proporcao(a: DupItem, b: DupItem): Float {
+        if (a.size <= 0 || b.size <= 0) return 0f
+        return minOf(a.size, b.size).toFloat() / maxOf(a.size, b.size)
+    }
+
+    /** Semelhança das prévias (−1 = não dá para comparar). */
+    fun visual(a: DupItem, b: DupItem): Float {
+        val fa = a.fina; val fb = b.fina
+        if (fa == null || fb == null || fa.size != fb.size || fa.isEmpty()) return -1f
+        if (!Phash.mesmoFormato(a.w, a.h, b.w, b.h)) return 0f
+        return Phash.correlacao(fa, fb)
+    }
+
+    /**
+     * Cópia "quase igual" que a chave exata não pega: a mesma foto/vídeo mandada de novo depois de restaurar
+     * (o Telegram recomprime, então o arquivo muda de bytes e de tamanho). Conservador: na dúvida, não junta.
+     */
+    fun mesmaCoisa(a: DupItem, b: DupItem): Boolean {
+        val t = tipo(a)
+        if (t != tipo(b) || t == 'd' || a.isOriginal != b.isOriginal) return false
+        val na = nomeBase(a.name)
+        val nomeIgual = nomeServe(na) && na == nomeBase(b.name)
+        val v = visual(a, b)
+        if (v >= 0f && v < VISUAL_DIFERENTE) return false
+        return if (t == 'f') when {
+            nomeIgual && tempoPerto(a, b) -> v < 0f || v >= VISUAL_COM_NOME
+            nomeIgual && semData(a, b) -> v >= VISUAL_SO
+            tempoPerto(a, b) -> v >= VISUAL_SO
+            else -> false
+        } else when {
+            nomeIgual && tempoPerto(a, b) -> proporcao(a, b) >= 0.5f && (v < 0f || v >= VISUAL_COM_NOME)
+            nomeIgual && semData(a, b) -> proporcao(a, b) >= 0.98f && (v < 0f || v >= VISUAL_COM_NOME)
+            else -> false
+        }
+    }
+
+    /** Junta as cópias do mesmo arquivo: chave exata (hash, id do Telegram, nome+tamanho) e cópias quase iguais. */
+    fun agrupar(items: List<DupItem>): List<List<DupItem>> {
+        val n = items.size
+        val pai = IntArray(n) { it }
+        fun raiz(x: Int): Int { var r = x; while (pai[r] != r) { pai[r] = pai[pai[r]]; r = pai[r] }; return r }
+        fun unir(a: Int, b: Int) { val ra = raiz(a); val rb = raiz(b); if (ra != rb) pai[maxOf(ra, rb)] = minOf(ra, rb) }
+        fun testar(a: Int, b: Int) { if (raiz(a) != raiz(b) && mesmaCoisa(items[a], items[b])) unir(a, b) }
+
+        // 1) chave exata
+        val primeiro = HashMap<String, Int>()
+        for (i in 0 until n) { val k = groupKey(items[i]) ?: continue; val p = primeiro.putIfAbsent(k, i); if (p != null) unir(p, i) }
+
+        // 2) mesmo nome (sem extensão / " (1)"): compara dentro do grupo de nome
+        val porNome = HashMap<String, MutableList<Int>>()
+        for (i in 0 until n) {
+            val d = items[i]; if (tipo(d) == 'd') continue
+            val b = nomeBase(d.name); if (!nomeServe(b)) continue
+            porNome.getOrPut("${tipo(d)}|$b") { ArrayList() } += i
+        }
+        for (lista in porNome.values) {
+            if (lista.size < 2) continue
+            if (lista.size <= 300) {
+                for (x in lista.indices) for (y in x + 1 until lista.size) testar(lista[x], lista[y])
+            } else {
+                // nome muito repetido: só compara com quem tem data perto
+                val ord = lista.sortedBy { items[it].taken }
+                for (x in ord.indices) { var y = x + 1; while (y < ord.size && y - x <= 40) { testar(ord[x], ord[y]); y++ } }
+            }
+        }
+
+        // 3) fotos de nomes diferentes, mesma data, prévia praticamente idêntica
+        val fotos = (0 until n).filter { items[it].isPhoto && !items[it].isOriginal && items[it].taken > 0 && items[it].fina != null }
+            .sortedBy { items[it].taken }
+        for (x in fotos.indices) {
+            var y = x + 1
+            while (y < fotos.size && y - x <= 60 && items[fotos[y]].taken - items[fotos[x]].taken <= TEMPO_MS) { testar(fotos[x], fotos[y]); y++ }
+        }
+
+        val grupos = LinkedHashMap<Int, MutableList<DupItem>>()
+        for (i in 0 until n) grupos.getOrPut(raiz(i)) { ArrayList() } += items[i]
+        return grupos.values.toList()
+    }
+
     fun plan(items: List<DupItem>): DupPlan {
         val keep = ArrayList<DupItem>()
         val delete = ArrayList<DupItem>()
-        val groups = LinkedHashMap<String, ArrayList<DupItem>>()
-        for (i in items) {
-            val k = groupKey(i)
-            if (k == null) { keep += i; continue }
-            groups.getOrPut(k) { ArrayList() } += i
-        }
-        for ((_, g) in groups) {
+        val grupos = ArrayList<DupGrupo>()
+        for (g in agrupar(items)) {
             if (g.size == 1) { keep += g[0]; continue }
             val visible = g.filter { !it.isOriginal }.sortedWith(::olderFirst)
             val originals = g.filter { it.isOriginal }.sortedWith(::olderFirst)
+            val fica = ArrayList<DupItem>(); val sobra = ArrayList<DupItem>()
             if (visible.isNotEmpty()) {
-                keep += visible[0]
-                delete += visible.drop(1)
+                fica += visible[0]
+                sobra += visible.drop(1)
                 if (originals.isNotEmpty()) {
                     // Prefer the original that shares the kept item's hash, else the oldest.
                     val pair = originals.firstOrNull { it.hash.isNotBlank() && it.hash == visible[0].hash } ?: originals[0]
-                    keep += pair
-                    delete += originals.filter { it.msgId != pair.msgId || it.chatId != pair.chatId }
+                    fica += pair
+                    sobra += originals.filter { it.msgId != pair.msgId || it.chatId != pair.chatId }
                 }
             } else {
-                keep += originals[0]
-                delete += originals.drop(1)
+                fica += originals[0]
+                sobra += originals.drop(1)
             }
+            keep += fica; delete += sobra
+            if (sobra.isNotEmpty()) grupos += DupGrupo(fica, sobra)
         }
-        return DupPlan(keep, delete)
+        grupos.sortByDescending { it.bytesSobra }
+        return DupPlan(keep, delete, grupos)
     }
 
     /** Evita enfileirar o mesmo hash duas vezes no mesmo backup (ex.: foto na Câmera e no WhatsApp). */

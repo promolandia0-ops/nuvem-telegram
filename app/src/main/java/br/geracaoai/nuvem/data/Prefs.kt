@@ -193,6 +193,17 @@ object RestoreStore {
 
     fun isRestored(chatId: Long, msgId: Long): Boolean { garantir(); return RestoreLogic.restoreKey(chatId, msgId) in doneSet }
 
+    // Impressão digital de cada arquivo que veio do Telegram pela restauração: o backup nunca manda de novo.
+    private const val VEIO = "restaurados_hash"
+    private val veioSet: MutableSet<String> by lazy {
+        java.util.Collections.synchronizedSet(HashSet<String>().apply { try { addAll(own?.getStringSet(VEIO, emptySet()) ?: emptySet()) } catch (_: Exception) {} })
+    }
+    fun anotarRestaurado(hash: String) {
+        if (hash.isBlank() || !veioSet.add(hash)) return
+        try { val copia = synchronized(veioSet) { HashSet(veioSet) }; own?.edit()?.putStringSet(VEIO, copia)?.apply() } catch (_: Exception) {}
+    }
+    fun foiRestaurado(hash: String): Boolean = hash.isNotBlank() && hash in veioSet
+
     fun markKeyDone(chatId: Long, msgId: Long) {
         garantir()
         if (doneSet.add(RestoreLogic.restoreKey(chatId, msgId)) && agendado.compareAndSet(false, true))

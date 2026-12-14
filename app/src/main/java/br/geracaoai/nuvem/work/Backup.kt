@@ -509,11 +509,13 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                         for (i in items) {
                             if (isStopped || Prefs2.backupPaused) break
                             coroutineContext.ensureActive()
+                            // veio do Telegram pela restauração: já está lá, não manda de novo
+                            if (BackupDiff.veioDaNuvem(i.path)) { evs.send(Ev.Skip(i, "", false)); continue }
                             val h = try { Repo.localHash(i) } catch (e: Exception) {
                                 DiagLog.log("HASH", "não consegui ler o arquivo, pulado: ${i.path}", e)
                                 ""
                             }
-                            val existing = BackupDiff.isUploaded(i.path, i.size, h, cloudIndex) ||
+                            val existing = BackupDiff.isUploaded(i.path, i.size, h, cloudIndex) || RestoreStore.foiRestaurado(h) ||
                                 (h.isNotBlank() && !Dedup.claimHash(seen, h, i.size))
                             if (existing || h.isBlank()) {
                                 val needOrig = Prefs.originalPhotos && i.mime.startsWith("image/") &&

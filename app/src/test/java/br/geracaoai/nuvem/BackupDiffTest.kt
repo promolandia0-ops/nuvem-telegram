@@ -78,4 +78,14 @@ class BackupDiffTest {
         assertTrue(BackupDiff.isMediaFile("pic.heic"))
         assertFalse(BackupDiff.isMediaFile("notes.txt"))
     }
+
+    @Test fun restauradoNaoVoltaProBackup() {
+        assertTrue(BackupDiff.veioDaNuvem("/storage/emulated/0/DCIM/Restaurados/Pamela/foto.jpg"))
+        assertTrue(BackupDiff.veioDaNuvem("/storage/emulated/0/Pictures/Restaurados/Status/a.jpg"))
+        assertTrue(BackupDiff.veioDaNuvem("/storage/emulated/0/Movies/restaurados/Mega/v.mp4"))
+        assertTrue(BackupDiff.veioDaNuvem("/storage/emulated/0/Download/Nuvem/Arquivos/doc.pdf"))
+        assertFalse(BackupDiff.veioDaNuvem("/storage/emulated/0/DCIM/Camera/IMG_1.jpg"))
+        assertFalse(BackupDiff.veioDaNuvem("/storage/emulated/0/Download/Restaurados.jpg"))
+        assertFalse(BackupDiff.veioDaNuvem("/storage/emulated/0/WhatsApp/Media/Restaurados/x.jpg"))
+    }
 }

@@ -258,11 +258,10 @@ fun BackupScreen(
         item(key = "fail") { FailedUploadsCard() }
         item(key = "restq") { RestoreQueueCard() }
         item(key = "dups") {
-            // Bem visível: o botão de apagar duplicados não fica mais escondido entre os atalhos.
-            Button({ showDups = true }, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) {
-                Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
-                Text("Apagar duplicados", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            // Bem visível: a busca de duplicadas não fica escondida entre os atalhos (só procura, não apaga).
+            Button({ showDups = true }, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) {
+                Icon(Icons.Rounded.ContentCopy, null); Spacer(Modifier.width(10.dp))
+                Text("Procurar duplicadas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
         }
         item(key = "short") {
@@ -332,7 +331,7 @@ fun BackupScreen(
     if (showDups) ModalBottomSheet({ showDups = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.testTag(FeatureTags.PANE_DUPLICADAS).padding(16.dp).navigationBarsPadding()) {
             Text("Duplicadas", style = MaterialTheme.typography.titleLarge)
-            Text("Acha fotos, vídeos e originais repetidos no Telegram e apaga, deixando a cópia mais antiga.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Acha fotos, vídeos e arquivos repetidos no Telegram. Roda em segundo plano e só mostra: não apaga nada.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
             DupCleanRow()
             Spacer(Modifier.height(24.dp))

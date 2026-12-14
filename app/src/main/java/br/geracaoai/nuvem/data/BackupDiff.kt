@@ -109,6 +109,16 @@ object BackupDiff {
         return byPath.values.sortedWith(compareBy<ListedFile> { it.taken.takeIf { t -> t > 0 } ?: it.mtime }.thenBy { it.path })
     }
 
+    /**
+     * Arquivo que o próprio Nuvem baixou do Telegram (restauração): DCIM/Restaurados, Pictures|Movies/Restaurados
+     * ou Download/Nuvem. Já está na nuvem — o backup não manda de novo (senão a pasta duplica a cada restauração).
+     */
+    fun veioDaNuvem(path: String): Boolean {
+        val p = "/" + normalizePath(path).trimStart('/')
+        return Regex("/(DCIM|Pictures|Movies)/Restaurados/", RegexOption.IGNORE_CASE).containsMatchIn(p) ||
+            p.contains("/Download/Nuvem/", ignoreCase = true)
+    }
+
     fun isUploaded(path: String, size: Long, hash: String?, index: List<CloudIdentity>): Boolean {
         if (!hash.isNullOrBlank()) {
             if (index.any { it.hash == hash && (it.size == size || it.size <= 0L) }) return true

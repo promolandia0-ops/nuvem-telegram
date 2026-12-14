@@ -359,68 +359,59 @@ fun SamsungBatteryCard() {
 
 @Composable
 fun DupCleanRow() {
-    val scope = rememberCoroutineScope()
-    var scanning by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    var scanHint by remember { mutableStateOf<String?>(null) }
-    var plan by remember { mutableStateOf<DupPlan?>(null) }
-    var confirm by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf("") }
-    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val procurar = {
-        scanning = true; result = null; plan = null; progress = "Lendo o Telegram…"
-        job = scope.launch {
-            try {
-                val p = withContext(Dispatchers.IO) { Repo.scanDuplicates { n -> progress = "Lendo… $n itens" } }
-                plan = p
-                scanHint = p.preview
-                if (p.delete.isNotEmpty()) confirm = true
-            } catch (e: kotlinx.coroutines.CancellationException) { result = "Busca parada."; scanning = false; progress = ""; throw e
-            } catch (e: Exception) { result = traduz(e.message) }
-            scanning = false; progress = ""
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { br.geracaoai.nuvem.work.Duplicadas.carregar(ctx.applicationContext) } }
+    val rodando by br.geracaoai.nuvem.work.Duplicadas.rodando.collectAsStateWithLifecycle()
+    val estado by br.geracaoai.nuvem.work.Duplicadas.estado.collectAsStateWithLifecycle()
+    val res by br.geracaoai.nuvem.work.Duplicadas.resultado.collectAsStateWithLifecycle()
+    // a busca pode ter começado antes (ou pela notificação): confere no WorkManager
+    LaunchedEffect(Unit) {
+        val ativo = withContext(Dispatchers.IO) {
+            runCatching {
+                WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(br.geracaoai.nuvem.work.Duplicadas.NOME).get()
+                    .any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+            }.getOrDefault(false)
         }
-        Unit
+        if (ativo) br.geracaoai.nuvem.work.Duplicadas.rodando.value = true
     }
+    var mostrar by remember { mutableIntStateOf(30) }
     Column(Modifier.fillMaxWidth()) {
         Text(when {
-            deleting -> progress.ifBlank { "Apagando duplicados…" }
-            scanning -> progress.ifBlank { "Procurando fotos, vídeos e arquivos repetidos…" }
-            result != null -> result!!
-            scanHint != null -> scanHint!!
-            else -> "Acha fotos, vídeos e originais repetidos no Telegram e apaga, deixando a cópia mais antiga."
+            rodando -> estado ?: "Procurando…"
+            estado != null -> estado!!
+            res != null -> res!!.texto
+            else -> "Acha fotos, vídeos e arquivos repetidos no Telegram, até os que foram mandados de novo depois de restaurar. Continua procurando mesmo se você sair do app."
         }, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(10.dp))
-        if (scanning || deleting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
-        Button(procurar, Modifier.fillMaxWidth().height(56.dp), enabled = !scanning && !deleting,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) {
-            Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
-            Text(if (scanning) "Procurando…" else if (deleting) "Apagando…" else "Procurar e apagar duplicados", fontWeight = FontWeight.SemiBold)
+        if (rodando) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
+        Button({ br.geracaoai.nuvem.work.Duplicadas.iniciar(ctx.applicationContext) }, Modifier.fillMaxWidth().height(56.dp), enabled = !rodando) {
+            Icon(Icons.Rounded.ContentCopy, null); Spacer(Modifier.width(10.dp))
+            Text(if (rodando) "Procurando…" else if (res != null) "Procurar de novo" else "Procurar duplicadas", fontWeight = FontWeight.SemiBold)
         }
-        if (scanning) OutlinedButton({ job?.cancel(); scanning = false; progress = ""; result = "Busca parada." }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Parar a busca") }
-    }
-    if (confirm && plan != null) {
-        val p = plan!!
-        AlertDialog(
-            { confirm = false },
-            title = { Text("Apagar duplicadas no Telegram?") },
-            text = { Text("${p.preview}. Fica só a cópia mais antiga de cada um, e o arquivo original da foto se existir. Isso apaga as outras mensagens no Telegram de forma permanente (não vai para a lixeira do celular). Confirme só se tiver certeza.") },
-            confirmButton = {
-                Button({
-                    confirm = false; deleting = true; progress = "Apagando…"
-                    scope.launch {
-                        try {
-                            val n = withContext(Dispatchers.IO) { Repo.deleteDuplicates(p) { d, t -> progress = "Apagando $d de $t" } }
-                            ActionLog.add("duplicadas", "Apagou $n mensagens duplicadas no Telegram (permanente). Ficou a cópia mais antiga.", n, 0)
-                            result = "Apagadas $n duplicadas."
-                            plan = null; scanHint = null
-                        } catch (e: Exception) { result = traduz(e.message) }
-                        deleting = false; progress = ""
-                    }
-                }) { Text("Apagar") }
-            },
-            dismissButton = { TextButton({ confirm = false }) { Text("Cancelar") } }
-        )
+        if (rodando) OutlinedButton({ br.geracaoai.nuvem.work.Duplicadas.cancelar(ctx.applicationContext) }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Parar a busca") }
+        Spacer(Modifier.height(6.dp))
+        Text("Apagar está desligado por segurança: nada é apagado do Telegram nem do celular.",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val r = res
+        if (r != null && r.grupos.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text(if (r.completo) "Repetidos (os que mais ocupam primeiro)" else "Repetidos (prévia, ainda conferindo)",
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            // lista simples (sem LazyColumn): esta tela pode estar dentro de outra que já rola
+            r.grupos.take(mostrar).forEach { g ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(g.nome, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${g.tipo} • ${g.copias} cópias (${g.copias - 1} a mais, ${formatSize(g.bytesSobra)}) • em: ${g.pastas.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            val faltam = r.totalGrupos - minOf(mostrar, r.grupos.size)
+            if (faltam > 0) {
+                if (mostrar < r.grupos.size) TextButton({ mostrar += 50 }) { Text("Mostrar mais ($faltam)") }
+                else Text("E mais $faltam.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 

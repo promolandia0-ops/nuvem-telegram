@@ -1422,6 +1422,7 @@ object Repo {
                     continue
                 }
                 RestoreStore.markKeyDone(ci.chatId, ci.msgId)
+                runCatching { RestoreStore.anotarRestaurado(Hash.quick(srcFile)) }
                 RestoreStore.anotarPasta(ondeFicou.substringBeforeLast('/').replace(Regex("^/storage/emulated/\\d+/"), ""))
                 return@withContext true
             } catch (e: Exception) {

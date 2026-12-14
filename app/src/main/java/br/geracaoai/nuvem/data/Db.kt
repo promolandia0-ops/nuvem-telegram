@@ -92,6 +92,27 @@ object Db {
     }
     fun allCloudMany(chatIds: List<Long>): List<CloudItem> =
         chatIds.filter { it != 0L }.distinct().flatMap { allCloud(it) }.sortedByDescending { it.taken }
+    /** Quantos itens a busca de duplicadas vai ler (tudo da nuvem, menos os assistidos). */
+    fun contarParaDuplicadas(chatIds: List<Long>): Int {
+        val ids = chatIds.filter { it != 0L }.distinct()
+        if (ids.isEmpty()) return 0
+        return db.rawQuery("SELECT COUNT(*) FROM cloud WHERE folder<>? AND chat_id IN (${ids.joinToString(",")})", arrayOf(WATCHED_FOLDER))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    /** Lê um por vez, com a prévia (para comparar imagens), sem carregar tudo na memória. */
+    fun cadaParaDuplicadas(chatIds: List<Long>, cada: (CloudItem) -> Unit) {
+        val ids = chatIds.filter { it != 0L }.distinct()
+        if (ids.isEmpty()) return
+        db.query("cloud", arrayOf("msg_id", "chat_id", "name", "mime", "size", "taken", "folder", "path", "hash", "mini", "uniq"),
+            "folder<>? AND chat_id IN (${ids.joinToString(",")})", arrayOf(WATCHED_FOLDER), null, null, null).use { c ->
+            while (c.moveToNext()) cada(CloudItem(
+                c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5),
+                c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", if (c.isNull(9)) null else c.getBlob(9), c.getString(10) ?: "",
+            ))
+        }
+    }
+
     fun cloudByHash(chatId: Long, hash: String): CloudItem? = query("chat_id=? AND hash=?", arrayOf("$chatId", hash)).firstOrNull()
     fun visibleByHash(chatId: Long, hash: String): CloudItem? = query("chat_id=? AND hash=? AND folder<>?", arrayOf("$chatId", hash, ORIGINALS_FOLDER)).firstOrNull()
     fun originalByHash(chatId: Long, hash: String): CloudItem? = query("chat_id=? AND hash=? AND folder=?", arrayOf("$chatId", hash, ORIGINALS_FOLDER)).firstOrNull()

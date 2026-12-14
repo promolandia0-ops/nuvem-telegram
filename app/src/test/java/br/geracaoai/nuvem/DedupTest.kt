@@ -81,4 +81,80 @@ class DedupTest {
         val older = item(200, date = 1, taken = 9_999)
         assertEquals(200L, Dedup.plan(listOf(newer, older)).keep.single().msgId)
     }
+
+    // ---- cópias quase iguais (mandadas de novo depois de restaurar) ----
+    private fun sig(seed: Int): ByteArray { val r = java.util.Random(seed.toLong()); return ByteArray(256) { (r.nextInt(201) - 100).toByte() } }
+    private fun ruido(b: ByteArray, seed: Int, amp: Int): ByteArray { val r = java.util.Random(seed.toLong()); return ByteArray(b.size) { (b[it] + r.nextInt(2 * amp + 1) - amp).coerceIn(-127, 127).toByte() } }
+    private fun foto(id: Long, name: String, size: Long, taken: Long, hash: String = "h$id", fina: ByteArray? = null, folder: String = "Camera") =
+        DupItem(id, 1, name, "image/jpeg", size, taken, 0, folder, hash, "", false, fina, 40, 30)
+
+    @Test fun fotoRestauradaEMandadaDeNovoEhDuplicada() {
+        val s = sig(1)
+        val a = foto(1, "IMG_2024.jpg", 2_000_000, 1_700_000_000_000, fina = s)
+        val b = foto(2, "IMG_2024 (1).jpeg", 180_000, 1_700_000_000_000, fina = ruido(s, 9, 4), folder = "Restaurados")
+        val p = Dedup.plan(listOf(a, b))
+        assertEquals(listOf(1L), p.keep.map { it.msgId })
+        assertEquals(listOf(2L), p.delete.map { it.msgId })
+        assertEquals(1, p.grupos.size)
+        assertEquals(2L, p.grupos[0].sobra.single().msgId)
+    }
+
+    @Test fun mesmoNomeSemPreviaMasMesmaDataJunta() {
+        val p = Dedup.plan(listOf(foto(1, "foto_praia.jpg", 900, 5_000), foto(2, "foto_praia.jpg", 300, 6_500)))
+        assertEquals(1, p.deleteCount)
+    }
+
+    @Test fun mesmoNomeEmDiasDiferentesNaoJunta() {
+        val p = Dedup.plan(listOf(foto(1, "IMG_0001.jpg", 900, 1_000_000), foto(2, "IMG_0001.jpg", 800, 90_000_000)))
+        assertTrue(p.delete.isEmpty())
+    }
+
+    @Test fun mesmoNomeEMesmaDataMasImagemDiferenteNaoJunta() {
+        val p = Dedup.plan(listOf(foto(1, "IMG_0001.jpg", 900, 5_000, fina = sig(1)), foto(2, "IMG_0001.jpg", 800, 5_000, fina = sig(2))))
+        assertTrue(p.delete.isEmpty())
+    }
+
+    @Test fun fotosDeNomesDiferentesSoJuntamSeIdenticasENaMesmaHora() {
+        val s = sig(3)
+        val iguais = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 10_500, fina = s.copyOf())))
+        assertEquals(1, iguais.deleteCount)
+        // rajada: parecidas mas não idênticas → não junta
+        val rajada = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 10_500, fina = ruido(s, 5, 40))))
+        assertTrue(rajada.delete.isEmpty())
+        // idênticas mas em horas diferentes → não junta (pode ser foto de foto)
+        val longe = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 99_000_000, fina = s.copyOf())))
+        assertTrue(longe.delete.isEmpty())
+    }
+
+    @Test fun nomeGenericoNaoJuntaSozinho() {
+        val p = Dedup.plan(listOf(foto(1, "foto.jpg", 900, 0), foto(2, "foto.jpg", 300, 0)))
+        assertTrue(p.delete.isEmpty())
+    }
+
+    @Test fun videoMandadoDeNovoJuntaPeloNomeDataETamanho() {
+        fun v(id: Long, name: String, size: Long, taken: Long) = DupItem(id, 1, name, "video/mp4", size, taken, 0, "Camera", "h$id", "", false)
+        assertEquals(1, Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1 (1).mp4", 7_000_000, 7_000))).deleteCount)
+        assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1.mp4", 2_000_000, 7_000))).delete.isEmpty())
+        assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1.mp4", 9_000_000, 80_000_000))).delete.isEmpty())
+    }
+
+    @Test fun fotoEOriginalDelaNaoSaoDuplicadas() {
+        val a = foto(1, "IMG_5.jpg", 200_000, 5_000)
+        val o = DupItem(2, 1, "IMG_5.jpg", "image/jpeg", 3_000_000, 5_000, 0, "\u0001originais", "x", "", true)
+        assertTrue(Dedup.plan(listOf(a, o)).delete.isEmpty())
+    }
+
+    @Test fun nomeBaseTiraExtensaoECopia() {
+        assertEquals("img_1", Dedup.nomeBase("IMG_1 (2).JPEG"))
+        assertEquals("img_1", Dedup.nomeBase("img_1.jpg"))
+        assertEquals("relatorio.final", Dedup.nomeBase("relatorio.final.pdf"))
+    }
+
+    @Test fun muitasFotosRapido() {
+        val itens = (1..20_000).map { foto(it.toLong(), "IMG_$it.jpg", 1000L + it, it * 10_000L, fina = sig(it)) }
+        val t = System.currentTimeMillis()
+        val p = Dedup.plan(itens)
+        assertTrue(p.delete.isEmpty())
+        assertTrue("demorou ${System.currentTimeMillis() - t} ms", System.currentTimeMillis() - t < 10_000)
+    }
 }

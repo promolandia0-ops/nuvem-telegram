@@ -45,6 +45,8 @@ object Tarefas {
             parar = { OrganizarTopicos.cancelar(it) }, continuar = { OrganizarTopicos.iniciar(it) }, detalhe = { OrganizarTopicos.estado.value }),
         Tarefa("patrimonio", "Análise da nuvem", listOf(PatrimonioTrab.NOME),
             parar = { PatrimonioTrab.cancelar(it) }, detalhe = { PatrimonioTrab.estado.value }),
+        Tarefa(Duplicadas.NOME, "Procurar duplicadas", listOf(Duplicadas.NOME),
+            parar = { Duplicadas.cancelar(it) }, continuar = { Duplicadas.iniciar(it) }, detalhe = { Duplicadas.estado.value }),
         Tarefa("assistidos", "Assistidos → nuvem", listOf(WatchedSync.NOW),
             parar = { WatchedSync.stop(it) }, pausar = { WatchedSync.stop(it) },
             continuar = { Prefs2.watchedPaused = false; WatchedSync.runNow(it, true) }, pausada = { Prefs2.watchedPaused }),
