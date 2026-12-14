@@ -24,8 +24,11 @@ class RostoLogicaTest {
     }
 
     @Test fun planoFundoEspalhadoSemRepetir() {
-        val p = RostoLogica.planoFundo(8_000)
-        assertEquals(RostoLogica.FUNDO_QUADROS, p.size)
+        val p = RostoLogica.planoFundo(8_000, 4)
+        assertEquals(4, p.size)
+        assertEquals(RostoLogica.FUNDO_QUADROS, RostoLogica.planoFundo(8_000).size)
+        assertEquals(90, RostoLogica.quadrosPara(180_000))      // 3 min -> 1 a cada 2 s
+        assertEquals(90, RostoLogica.quadrosPara(3_600_000))    // limite
         assertEquals(p.toSet().size, p.size)
         assertEquals(listOf(1_000L, 3_000L, 5_000L, 7_000L), p.sorted())
         assertEquals(5_000L, p.first())   // começa pelo meio
