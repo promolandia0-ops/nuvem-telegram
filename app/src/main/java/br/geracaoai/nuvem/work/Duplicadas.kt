@@ -300,13 +300,58 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
             ci.folder == ORIGINALS_FOLDER, fina, w, h)
     }
 
+    /** Impressão digital (igual a Hash.quick): tamanho + 1º MB + último MB, lidos em pedaços do Telegram sem baixar o arquivo todo. */
+    private suspend fun impressao(f: TdApi.File): String? {
+        val tam = if (f.size > 0) f.size else f.expectedSize
+        if (tam <= 0) return null
+        val completo = f.local?.isDownloadingCompleted == true
+        suspend fun ler(pos: Long, n: Int): ByteArray {
+            if (n <= 0) return ByteArray(0)
+            val jaTem = runCatching { Td.send(TdApi.GetFileDownloadedPrefixSize(f.id, pos), 10_000).size }.getOrDefault(0L)
+            if (jaTem < n) Td.send(TdApi.DownloadFile(f.id, Uso.PRIO_FUNDO, pos, n.toLong(), true), 120_000)
+            val out = java.io.ByteArrayOutputStream(n)
+            var p = pos
+            while (out.size() < n) {
+                val d = Td.send(TdApi.ReadFilePart(f.id, p, (n - out.size()).toLong()), 30_000).data ?: break
+                if (d.isEmpty()) break
+                out.write(d); p += d.size
+            }
+            return out.toByteArray()
+        }
+        try {
+            val janela = minOf(Hash.QUICK_WINDOW.toLong(), tam).toInt()
+            val cabeca = ler(0, janela)
+            if (cabeca.size != janela) return null
+            if (tam <= Hash.QUICK_WINDOW) return Hash.fingerprint(tam, cabeca, ByteArray(0))
+            val rabo = ler(tam - janela, janela)
+            if (rabo.size != janela) return null
+            return Hash.fingerprint(tam, cabeca, rabo)
+        } finally {
+            if (!completo) runCatching { Td.send(TdApi.DeleteFile(f.id), 15_000) }
+        }
+    }
+
     /** Só o grupo/tópico escolhido, lido direto do Telegram; mesmas regras estritas do Dedup. */
     private suspend fun conferirTopico(e: EscolhaTopico): Duplicadas.Resumo {
         val itens = ArrayList<DupItem>()
+        val arquivos = HashMap<Long, TdApi.File>()
         TgTopicos.cadaMidia(e, parar = { isStopped }, aviso = { n -> aviso("Lendo ${e.rotulo}: $n fotos e vídeos…") }) { m ->
-            Duplicadas.dupDaMensagem(m)?.let { itens += it }
+            Duplicadas.dupDaMensagem(m)?.let { d -> itens += d; Repo.remoteOf(m)?.file?.let { arquivos[d.msgId] = it } }
         }
         if (isStopped) throw CancellationException("parado")
+        // Cópias enviadas de novo têm outro id no Telegram e outra data: o que prova que são iguais é o conteúdo.
+        // Só para arquivos com o MESMO tamanho exato: lê 1 MB do começo e 1 MB do fim e tira a impressão digital (q:).
+        val suspeitos = itens.filter { it.hash.isBlank() && it.size > 0 }.groupBy { it.mime.substringBefore('/') to it.size }.values.filter { it.size >= 2 }.flatten()
+        if (suspeitos.isNotEmpty()) {
+            val novos = HashMap<Long, String>()
+            suspeitos.forEachIndexed { k, d ->
+                if (isStopped) throw CancellationException("parado")
+                aviso("Conferindo o conteúdo: ${k + 1} de ${suspeitos.size}…")
+                val f = arquivos[d.msgId] ?: return@forEachIndexed
+                runCatching { impressao(f) }.getOrNull()?.let { novos[d.msgId] = it }
+            }
+            for (i in itens.indices) novos[itens[i].msgId]?.let { h -> itens[i] = itens[i].copy(hash = h) }
+        }
         aviso("Comparando ${itens.size} fotos e vídeos…")
         val plano = Dedup.plan(itens)
         Duplicadas.salvarApagar(applicationContext, plano.delete, soEstas = true)
