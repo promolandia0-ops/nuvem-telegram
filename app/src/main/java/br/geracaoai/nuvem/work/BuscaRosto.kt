@@ -107,14 +107,17 @@ object BuscaRosto {
                         .onFailure { if (it is CancellationException) throw it; DiagLog.log("ROSTO", "referência falhou", it) }
                 }
                 obsRef = obs
-                val grupos = RostoLogica.agrupar(obs).sortedByDescending { it.membros.size } // quem mais aparece primeiro
+                val todos = RostoLogica.agrupar(obs).sortedByDescending { it.membros.size } // quem mais aparece primeiro
+                val maior = todos.firstOrNull()?.membros?.size ?: 0
+                // rostos que aparecem em pouquíssimos quadros são o mesmo rosto mal pego (de lado, borrado): não mostra
+                val grupos = todos.filterIndexed { k, g -> k == 0 || g.membros.size >= maxOf(3, maior / 4) }
                 candidatos.value = grupos.map { g -> Candidato(g, recortes.getOrNull(g.membros.first()), g.membros.size) }
                 refEstado.value = when {
                     grupos.isEmpty() -> "Não achei rosto de frente e nítido nas referências. Tente outra foto ou vídeo em que o rosto apareça bem."
                     grupos.size == 1 -> "Achei 1 pessoa (${grupos[0].membros.size} rostos)."
                     else -> "Achei ${grupos.size} pessoas. Toque em quem você quer procurar."
                 }
-                if (grupos.size == 1) escolherPessoa(app, 0)
+                if (grupos.isNotEmpty()) escolherPessoa(app, 0) // já escolhe quem mais aparece; dá pra trocar tocando em outro
             } catch (e: CancellationException) { throw e
             } catch (e: Throwable) {
                 DiagLog.log("ROSTO", "analisar referências", e)
@@ -195,6 +198,18 @@ object BuscaRosto {
     }.getOrNull()
 
     /** A pessoa escolhida vira a média dos melhores rostos dela (guardada só no celular). */
+    /** Um resultado por vídeo/foto: cópias do mesmo arquivo (mesmo id do Telegram, ou mesmo tamanho e nome) aparecem uma vez só, a de maior nota. */
+    fun umPorVideo(l: List<Achado>): List<Achado> {
+        val vistos = HashSet<String>()
+        return l.sortedByDescending { it.sim }.filter { a ->
+            val ci = a.ci
+            val k1 = ci.uniqueId.takeIf { it.isNotBlank() }?.let { "u:$it" }
+            val k2 = if (ci.size > 0) "s:${ci.size}:${ci.isVideo}" else null
+            val ks = listOfNotNull(k1, k2, "m:${ci.chatId}:${ci.msgId}")
+            if (ks.any { it in vistos }) false else { vistos.addAll(ks); true }
+        }
+    }
+
     fun escolherPessoa(c: Context, i: Int) {
         val g = candidatos.value.getOrNull(i)?.grupo ?: return
         val p = RostoLogica.pessoa(obsRef, g) ?: return
@@ -221,7 +236,7 @@ object BuscaRosto {
             val ci = Repo.toCloud(m) ?: continue
             out += Achado(ci.copy(mini = null), x.getDouble(2).toFloat(), x.getInt(3))
         }
-        if (achados.value.isEmpty() && !rodando.value) achados.value = out
+        if (achados.value.isEmpty() && !rodando.value) achados.value = umPorVideo(out)
     }
 
     internal fun salvarResultado(c: Context, l: List<Achado>, ondeTxt: String) {
@@ -293,7 +308,7 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         synchronized(trava) {
             val i = lista.indexOfFirst { it.ci.chatId == a.ci.chatId && it.ci.msgId == a.ci.msgId }
             if (i >= 0) { if (lista[i].sim >= a.sim) return; lista[i] = a } else lista += a
-            BuscaRosto.achados.value = lista.sortedByDescending { it.sim }
+            BuscaRosto.achados.value = BuscaRosto.umPorVideo(lista)
         }
     }
     private fun contagem(): Pair<Int, Int> = synchronized(trava) { lista.count { it.nivel == RostoLogica.Nivel.FORTE } to lista.count { it.nivel == RostoLogica.Nivel.PARECIDO } }
