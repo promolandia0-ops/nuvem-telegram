@@ -67,6 +67,7 @@ fun BackupScreen(
     onBrowseFolder: (String) -> Unit = {},
     onSettings: () -> Unit = {},
     onAssistidos: () -> Unit = {},
+    onRosto: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val wm = WorkManager.getInstance(ctx)
@@ -273,6 +274,7 @@ fun BackupScreen(
                     onFree = { br.geracaoai.nuvem.work.FreeAsk.request.value = true },
                     onDups = { showDups = true },
                     onSettings = { onSettings() },
+                    onRosto = onRosto,
                 )
             }
         }
@@ -488,16 +490,18 @@ fun HomeShortcutRow(
     onFree: () -> Unit,
     onDups: () -> Unit,
     onSettings: () -> Unit,
+    onRosto: (() -> Unit)? = null,
 ) {
-    val items = listOf(
+    val items = listOfNotNull(
         Triple("Fotos", Icons.Rounded.Photo to (Nv.Rose to Color(0xFFE056A0)), onFotos),
         Triple("Vídeos", Icons.Rounded.PlayCircle to (Nv.Sky to Nv.SkyDeep), onVideos),
         Triple("Restaurar", Icons.Rounded.Download to (Nv.Cyan to Color(0xFF0F9E8D)), onRestore),
         Triple("Liberar espaço", Icons.Rounded.CleaningServices to (Nv.Gold to Color(0xFFE08A2C)), onFree),
         Triple("Duplicadas", Icons.Rounded.ContentCopy to (Nv.Violet to Color(0xFF7A5CC8)), onDups),
         Triple("Ajustes", Icons.Rounded.Settings to (Color(0xFF8E9BB8) to Color(0xFF4A5570)), onSettings),
+        onRosto?.let { Triple("Buscar por rosto", Icons.Rounded.Face to (Nv.Cyan to Color(0xFF0F9E8D)), it) },
     )
-    val tags = listOf(FeatureTags.SHORTCUT_FOTOS, FeatureTags.SHORTCUT_VIDEOS, FeatureTags.SHORTCUT_RESTAURAR, FeatureTags.SHORTCUT_LIBERAR, FeatureTags.SHORTCUT_DUPLICADAS, FeatureTags.SHORTCUT_AJUSTES)
+    val tags = listOf(FeatureTags.SHORTCUT_FOTOS, FeatureTags.SHORTCUT_VIDEOS, FeatureTags.SHORTCUT_RESTAURAR, FeatureTags.SHORTCUT_LIBERAR, FeatureTags.SHORTCUT_DUPLICADAS, FeatureTags.SHORTCUT_AJUSTES, FeatureTags.SHORTCUT_ROSTO)
     items.zip(tags).chunked(3).forEach { row ->
         Row(Modifier.fillMaxWidth()) {
             row.forEach { (item, tag) ->

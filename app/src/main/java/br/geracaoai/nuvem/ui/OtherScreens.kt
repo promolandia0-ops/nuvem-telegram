@@ -386,7 +386,29 @@ fun DupCleanRow() {
         if (ativo) br.geracaoai.nuvem.work.Duplicadas.apagando.value = true
     }
     var mostrar by remember { mutableIntStateOf(30) }
+    // onde procurar: todo o backup (como sempre) ou um grupo/tópico escolhido (lembra o último)
+    var porTopico by remember { mutableStateOf(Prefs.raw.getBoolean("dup_por_topico", false)) }
+    var onde by remember { mutableStateOf(br.geracaoai.nuvem.tg.TgTopicos.lembrar(br.geracaoai.nuvem.work.Duplicadas.CHAVE_TOPICO)) }
+    var escolhendo by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!porTopico, { porTopico = false; Prefs.raw.edit().putBoolean("dup_por_topico", false).apply() }, { Text("Todo o backup") }, enabled = !rodando && !apagando)
+            FilterChip(porTopico, {
+                porTopico = true; Prefs.raw.edit().putBoolean("dup_por_topico", true).apply()
+                if (onde == null) escolhendo = true
+            }, { Text("Escolher grupo e tópico") }, enabled = !rodando && !apagando)
+        }
+        if (porTopico) {
+            Spacer(Modifier.height(6.dp))
+            EscolhaTopicoLinha(onde, { escolhendo = true }, enabled = !rodando && !apagando)
+        }
+        if (escolhendo) EscolherTopicoDialog({ escolhendo = false }) { e ->
+            onde = e; br.geracaoai.nuvem.tg.TgTopicos.guardar(br.geracaoai.nuvem.work.Duplicadas.CHAVE_TOPICO, e)
+        }
+        Spacer(Modifier.height(10.dp))
+        res?.onde?.takeIf { it.isNotBlank() && !rodando }?.let {
+            Text("Última busca em: $it", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Text(when {
             rodando || apagando -> estado ?: if (apagando) "Apagando…" else "Procurando…"
             estado != null -> estado!!
@@ -405,7 +427,8 @@ fun DupCleanRow() {
             Spacer(Modifier.height(8.dp))
         }
         if (apagando) OutlinedButton({ br.geracaoai.nuvem.work.Duplicadas.cancelarApagar(ctx.applicationContext) }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("Parar de apagar") }
-        Button({ br.geracaoai.nuvem.work.Duplicadas.iniciar(ctx.applicationContext) }, Modifier.fillMaxWidth().height(56.dp), enabled = !rodando && !apagando) {
+        Button({ br.geracaoai.nuvem.work.Duplicadas.iniciar(ctx.applicationContext, if (porTopico) onde else null) }, Modifier.fillMaxWidth().height(56.dp),
+            enabled = !rodando && !apagando && (!porTopico || onde != null)) {
             Icon(Icons.Rounded.ContentCopy, null); Spacer(Modifier.width(10.dp))
             Text(if (rodando) "Procurando…" else if (res != null) "Procurar de novo" else "Procurar duplicadas", fontWeight = FontWeight.SemiBold)
         }
@@ -416,7 +439,7 @@ fun DupCleanRow() {
         if (confirmar && achou != null) AlertDialog(
             { confirmar = false },
             title = { Text("Apagar as cópias a mais?") },
-            text = { Text("${achou.sobra} cópias a mais (${formatSize(achou.bytes)}) em ${achou.totalGrupos} arquivos repetidos. " +
+            text = { Text((if (achou.onde.isNotBlank()) "Em ${achou.onde}: " else "") + "${achou.sobra} cópias a mais (${formatSize(achou.bytes)}) em ${achou.totalGrupos} arquivos repetidos. " +
                 "Fica a cópia mais antiga de cada um. As outras são apagadas do Telegram de vez (não tem lixeira). " +
                 "Continua em segundo plano mesmo se você sair do app.") },
             confirmButton = { Button({ confirmar = false; br.geracaoai.nuvem.work.Duplicadas.iniciarApagar(ctx.applicationContext) },

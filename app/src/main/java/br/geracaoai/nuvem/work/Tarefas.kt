@@ -49,6 +49,8 @@ object Tarefas {
             parar = { Duplicadas.cancelar(it) }, continuar = { Duplicadas.iniciar(it) }, detalhe = { Duplicadas.estado.value }),
         Tarefa(Duplicadas.NOME_APAGAR, "Apagar duplicadas", listOf(Duplicadas.NOME_APAGAR),
             parar = { Duplicadas.cancelarApagar(it) }, detalhe = { Duplicadas.estado.value }),
+        Tarefa(BuscaRosto.NOME, "Buscar por rosto", listOf(BuscaRosto.NOME),
+            parar = { BuscaRosto.cancelar(it) }, detalhe = { BuscaRosto.estado.value }),
         Tarefa("assistidos", "Assistidos → nuvem", listOf(WatchedSync.NOW),
             parar = { WatchedSync.stop(it) }, pausar = { WatchedSync.stop(it) },
             continuar = { Prefs2.watchedPaused = false; WatchedSync.runNow(it, true) }, pausada = { Prefs2.watchedPaused }),

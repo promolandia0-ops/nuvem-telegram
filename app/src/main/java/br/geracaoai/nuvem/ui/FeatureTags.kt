@@ -6,6 +6,7 @@ object FeatureTags {
     const val SHORTCUT_RESTAURAR = "shortcut_restaurar"
     const val SHORTCUT_LIBERAR = "shortcut_liberar_espaco"
     const val SHORTCUT_DUPLICADAS = "shortcut_duplicadas"
+    const val SHORTCUT_ROSTO = "shortcut_rosto"
     const val SHORTCUT_AJUSTES = "shortcut_ajustes"
     const val PANE_LIBERAR = "pane_liberar_espaco"
     const val PANE_PASTA_LIBERAR = "pane_pasta_liberar"

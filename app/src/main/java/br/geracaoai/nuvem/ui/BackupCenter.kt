@@ -205,7 +205,7 @@ private data class Quad4(val a: ImageVector, val b: Color, val c: String, val d:
 /** Central de backup: o que está acontecendo, o que entra no backup e quando. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced: () -> Unit, onSpace: () -> Unit = {}) {
+fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced: () -> Unit, onSpace: () -> Unit = {}, onRosto: () -> Unit = {}) {
     BackHandler(onBack = onClose)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -462,6 +462,19 @@ fun BackupCenterScreen(onClose: () -> Unit, onAddFolder: () -> Unit, onAdvanced:
                         }
                     }
                 }
+                item(key = "rosto") {
+                    GlassCard(onClick = onRosto, padding = 14.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Face, null)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Buscar por rosto", style = MaterialTheme.typography.titleSmall)
+                                Text("Ache suas fotos e vídeos num grupo ou tópico, pelo rosto (no celular)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, null)
+                        }
+                    }
+                }
                 item(key = "adv") {
                     GlassCard(onClick = onAdvanced, padding = 14.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -573,8 +586,9 @@ fun QueueSheet(onClose: () -> Unit) {
 
 /** Cabeçalho das abas: título grande + ações (backup e ajustes). */
 @Composable
-fun TabHeaderActions(onBackup: () -> Unit, onSettings: () -> Unit, onCentral: (() -> Unit)? = null) {
+fun TabHeaderActions(onBackup: () -> Unit, onSettings: () -> Unit, onCentral: (() -> Unit)? = null, onRosto: (() -> Unit)? = null) {
     BackupStatusIcon(onBackup)
+    if (onRosto != null) IconButton(onRosto) { Icon(Icons.Rounded.Face, "Buscar por rosto") }
     if (onCentral != null) IconButton(onCentral) { Icon(Icons.Rounded.Speed, "Central e diagnóstico") }
     IconButton(onSettings) { Icon(Icons.Rounded.Settings, "Ajustes") }
 }

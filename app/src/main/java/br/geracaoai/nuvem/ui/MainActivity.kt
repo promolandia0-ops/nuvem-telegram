@@ -97,7 +97,7 @@ fun MainShell(onLogout: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filesTab by rememberSaveable { mutableIntStateOf(0) }
     var browseFolder by rememberSaveable { mutableStateOf<String?>(null) }
-    var overlay by rememberSaveable { mutableStateOf<String?>(null) } // backup | advanced | settings | watched
+    var overlay by rememberSaveable { mutableStateOf<String?>(null) } // backup | advanced | settings | watched | rosto
     var viewer by remember { mutableStateOf<Pair<List<CloudItem>, Int>?>(null) }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
@@ -126,7 +126,7 @@ fun MainShell(onLogout: () -> Unit) {
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 AnimatedContent(tab, Modifier.fillMaxSize(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
-                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings) { overlay = "central" } }
+                    val acts: @Composable RowScope.() -> Unit = { TabHeaderActions(openBackup, openSettings, onCentral = { overlay = "central" }, onRosto = { overlay = "rosto" }) }
                     when (t) {
                         0 -> GalleryScreen(null, mode = 0, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
                         1 -> GalleryScreen(null, mode = 1, onBrowseFolder = { browseFolder = it }, actions = acts, banner = { BackupBanner(openBackup) }, onOpen = openViewer)
@@ -137,7 +137,8 @@ fun MainShell(onLogout: () -> Unit) {
             }
         }
         when (overlay) {
-            "backup" -> BackupCenterScreen(onClose = { overlay = null }, onAddFolder = { overlay = null; tab = 3 }, onAdvanced = { overlay = "advanced" }, onSpace = { overlay = "space" })
+            "backup" -> BackupCenterScreen(onClose = { overlay = null }, onAddFolder = { overlay = null; tab = 3 }, onAdvanced = { overlay = "advanced" }, onSpace = { overlay = "space" }, onRosto = { overlay = "rosto" })
+            "rosto" -> RostoScreen(onBack = { overlay = null }, onOpen = openViewer)
             "central" -> CentralScreen(onBack = { overlay = null })
             "space" -> SpaceScreen(onBack = { overlay = null }, onApps = { overlay = "apps" })
             "apps" -> AppsScreen(onBack = { overlay = "space" })
@@ -152,6 +153,7 @@ fun MainShell(onLogout: () -> Unit) {
                         onBrowseFolder = { browseFolder = it },
                         onSettings = { overlay = "settings" },
                         onAssistidos = { overlay = "watched" },
+                        onRosto = { overlay = "rosto" },
                     )
                 }
             }

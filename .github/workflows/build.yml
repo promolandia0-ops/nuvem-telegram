@@ -15,7 +15,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: chmod +x gradlew
-      - run: ./gradlew testDebugUnitTest --tests 'br.geracaoai.nuvem.DedupTest' --tests 'br.geracaoai.nuvem.BackupDiffTest' --no-daemon
+      - run: ./gradlew testDebugUnitTest --tests 'br.geracaoai.nuvem.DedupTest' --tests 'br.geracaoai.nuvem.BackupDiffTest' --tests 'br.geracaoai.nuvem.RostoLogicaTest' --tests 'br.geracaoai.nuvem.TopicoLogicaTest' --no-daemon
       - run: ./gradlew assembleDebug -PvcRun=${{ github.run_number }} --no-daemon
       - run: |
           mkdir -p out

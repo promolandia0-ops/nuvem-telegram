@@ -9,9 +9,11 @@ import androidx.work.*
 import br.geracaoai.nuvem.R
 import br.geracaoai.nuvem.data.*
 import br.geracaoai.nuvem.tg.Td
+import br.geracaoai.nuvem.tg.TgTopicos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import org.drinkless.tdlib.TdApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,6 +34,8 @@ object Duplicadas {
     data class Resumo(
         val quando: Long, val lidos: Int, val fotos: Int, val videos: Int, val arquivos: Int, val bytes: Long,
         val grupos: List<Grupo>, val totalGrupos: Int, val completo: Boolean,
+        /** "" = todo o backup; senão o grupo/tópico escolhido. */
+        val onde: String = "",
     ) {
         val sobra get() = fotos + videos + arquivos
         val texto: String get() {
@@ -49,11 +53,34 @@ object Duplicadas {
     val rodando = MutableStateFlow(false)
     val resultado = MutableStateFlow<Resumo?>(null)
 
-    fun iniciar(c: Context) {
+    /** Chave da última escolha de grupo/tópico (TgTopicos.lembrar). */
+    const val CHAVE_TOPICO = "duplicadas"
+
+    /** [onde] null = todo o backup (como sempre foi); senão só as fotos e vídeos daquele grupo/tópico, lidos do Telegram. */
+    fun iniciar(c: Context, onde: EscolhaTopico? = null) {
         rodando.value = true
         estado.value = "Começando…"
+        val dados = if (onde == null) Data.EMPTY else Data.Builder().putLong("chat", onde.chatId).putInt("topico", onde.topicoId)
+            .putString("chatTitulo", onde.chatTitulo).putString("topicoNome", onde.topicoNome).build()
         WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<DuplicadasWorker>().build())
+            OneTimeWorkRequestBuilder<DuplicadasWorker>().setInputData(dados).build())
+    }
+
+    /** DupItem direto da mensagem do Telegram (só foto e vídeo): id único do arquivo, tamanho, nome, data, prévia e w/h. */
+    fun dupDaMensagem(m: TdApi.Message): DupItem? {
+        if (TgTopicos.mimeMidia(m) == null) return null
+        val ci = Repo.toCloud(m) ?: return null
+        if (!TopicoLogica.ehFotoOuVideo(ci.mime)) return null
+        val r = Repo.remoteOf(m)
+        var fina: ByteArray? = null; var w = 0; var h = 0
+        val mini = r?.mini ?: ci.mini
+        if (mini != null && mini.isNotEmpty()) runCatching {
+            val bmp = BitmapFactory.decodeByteArray(mini, 0, mini.size)
+            if (bmp != null) try { w = bmp.width; h = bmp.height; fina = Phash.deBitmap(bmp, Phash.FINO) } finally { bmp.recycle() }
+        }
+        val original = ci.folder == ORIGINALS_FOLDER || Meta.parse(Repo.captionOf(m))?.original == true
+        return DupItem(m.id, m.chatId, ci.name, ci.mime, ci.size, ci.taken, m.date, ci.folder, ci.hash,
+            r?.uniqueId?.ifBlank { null } ?: ci.uniqueId, original, fina, w, h)
     }
 
     fun cancelar(c: Context) {
@@ -74,7 +101,7 @@ object Duplicadas {
         else -> folder
     }
 
-    fun resumir(plan: DupPlan, lidos: Int, completo: Boolean): Resumo {
+    fun resumir(plan: DupPlan, lidos: Int, completo: Boolean, onde: String = ""): Resumo {
         val sobra = plan.delete
         val grupos = plan.grupos.take(MAX_GRUPOS).map { g ->
             val p = g.principal
@@ -82,12 +109,12 @@ object Duplicadas {
                 g.fica.size + g.sobra.size, g.bytesSobra, (g.fica + g.sobra).map { nomePasta(it.folder) }.distinct())
         }
         return Resumo(System.currentTimeMillis(), lidos, sobra.count { it.isPhoto && !it.isOriginal }, sobra.count { it.isVideo },
-            sobra.count { it.isDoc || it.isOriginal }, plan.deleteBytes, grupos, plan.grupos.size, completo)
+            sobra.count { it.isDoc || it.isOriginal }, plan.deleteBytes, grupos, plan.grupos.size, completo, onde)
     }
 
     fun salvar(c: Context, r: Resumo) {
         val o = JSONObject().put("quando", r.quando).put("lidos", r.lidos).put("fotos", r.fotos).put("videos", r.videos)
-            .put("arquivos", r.arquivos).put("bytes", r.bytes).put("totalGrupos", r.totalGrupos).put("completo", r.completo)
+            .put("arquivos", r.arquivos).put("bytes", r.bytes).put("totalGrupos", r.totalGrupos).put("completo", r.completo).put("onde", r.onde)
             .put("grupos", JSONArray().apply {
                 r.grupos.forEach { g -> put(JSONObject().put("n", g.nome).put("t", g.tipo).put("c", g.copias).put("b", g.bytesSobra).put("p", JSONArray(g.pastas))) }
             })
@@ -102,7 +129,7 @@ object Duplicadas {
             Grupo(g.optString("n"), g.optString("t"), g.optInt("c"), g.optLong("b"), (0 until p.length()).map { p.getString(it) })
         }
         return Resumo(o.optLong("quando"), o.optInt("lidos"), o.optInt("fotos"), o.optInt("videos"), o.optInt("arquivos"),
-            o.optLong("bytes"), gs, o.optInt("totalGrupos", gs.size), o.optBoolean("completo", true))
+            o.optLong("bytes"), gs, o.optInt("totalGrupos", gs.size), o.optBoolean("completo", true), o.optString("onde", ""))
     }
 
     internal fun notificarFim(c: Context, texto: String) {
@@ -119,10 +146,41 @@ object Duplicadas {
     private const val ARQ_APAGAR = "duplicadas_apagar.json"
     val apagando = MutableStateFlow(false)
 
-    /** Guarda quais mensagens são cópias a mais (a mais antiga de cada arquivo nunca entra aqui). */
-    fun salvarApagar(c: Context, sobra: List<DupItem>) {
+    private const val ARQ_APAGAR_TOPICO = "duplicadas_apagar_topico"
+
+    /**
+     * Guarda quais mensagens são cópias a mais (a mais antiga de cada arquivo nunca entra aqui).
+     * [soEstas] = busca num grupo/tópico escolhido: apagar só essas mensagens, sem mexer no índice do backup no Telegram.
+     */
+    fun salvarApagar(c: Context, sobra: List<DupItem>, soEstas: Boolean = false) {
         val a = JSONArray(); sobra.forEach { a.put(JSONArray().put(it.chatId).put(it.msgId).put(it.size)) }
         runCatching { File(c.filesDir, ARQ_APAGAR).writeText(a.toString()) }
+        runCatching { val f = File(c.filesDir, ARQ_APAGAR_TOPICO); if (soEstas) f.writeText("1") else f.delete() }
+    }
+
+    fun apagarSoEstas(c: Context): Boolean = File(c.filesDir, ARQ_APAGAR_TOPICO).exists()
+
+    /** Apaga do Telegram SÓ as mensagens da lista (as cópias a mais), em pedaços de 100, esperando o limite do Telegram. */
+    suspend fun apagarMensagens(sobra: List<DupItem>, prog: (Int, Int) -> Unit): Int {
+        var feitos = 0; val total = sobra.size
+        for ((chat, itens) in sobra.groupBy { it.chatId }) {
+            for (pedaco in itens.map { it.msgId }.distinct().chunked(100)) {
+                var tentativas = 0
+                while (true) {
+                    try { Td.send(TdApi.DeleteMessages(chat, pedaco.toLongArray(), true), 30_000); break }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: br.geracaoai.nuvem.tg.TdException) {
+                        val s = floodWaitSeconds(e.message) ?: if (e.code == 429) 5 else null
+                        if (s == null || ++tentativas > 5) throw e
+                        kotlinx.coroutines.delay((s + 1) * 1000L)
+                    }
+                }
+                runCatching { Db.forgetMessages(chat, pedaco) }
+                feitos += pedaco.size
+                prog(feitos, total)
+            }
+        }
+        return feitos
     }
 
     fun lerApagar(c: Context): List<DupItem> = runCatching {
@@ -146,6 +204,7 @@ object Duplicadas {
 
     internal fun terminouDeApagar(c: Context, n: Int, bytes: Long) {
         runCatching { File(c.filesDir, ARQ_APAGAR).delete() }
+        runCatching { File(c.filesDir, ARQ_APAGAR_TOPICO).delete() }
         runCatching { File(c.filesDir, ARQ).delete() }
         resultado.value = null
     }
@@ -170,12 +229,15 @@ class ApagarDuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorke
             if (!Td.awaitReady(60_000)) { Duplicadas.estado.value = "Sem conexão com o Telegram. Tente de novo."; return Result.success() }
             val bytes = sobra.sumOf { it.size.coerceAtLeast(0) }
             var ultimo = 0L
-            val n = Repo.deleteDuplicates(DupPlan(emptyList(), sobra)) { d, t ->
+            val progresso: (Int, Int) -> Unit = { d, t ->
                 val msg = "Apagando $d de $t cópias a mais…"
                 Duplicadas.estado.value = msg
                 val agora = System.currentTimeMillis()
                 if (agora - ultimo > 800) { ultimo = agora; runCatching { setForegroundAsync(info(msg)) } }
             }
+            // busca num grupo/tópico escolhido: apaga só aquelas mensagens; todo o backup: o caminho de sempre
+            val n = if (Duplicadas.apagarSoEstas(applicationContext)) Duplicadas.apagarMensagens(sobra, progresso)
+                else Repo.deleteDuplicates(DupPlan(emptyList(), sobra), progresso)
             ActionLog.add("duplicadas", "Apagou $n cópias a mais no Telegram (ficou a mais antiga de cada).", n, bytes)
             Duplicadas.terminouDeApagar(applicationContext, n, bytes)
             val fim = "Pronto: $n cópias a mais apagadas (${formatSize(bytes)}). Ficou a mais antiga de cada arquivo."
@@ -238,6 +300,19 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
             ci.folder == ORIGINALS_FOLDER, fina, w, h)
     }
 
+    /** Só o grupo/tópico escolhido, lido direto do Telegram; mesmas regras estritas do Dedup. */
+    private suspend fun conferirTopico(e: EscolhaTopico): Duplicadas.Resumo {
+        val itens = ArrayList<DupItem>()
+        TgTopicos.cadaMidia(e, parar = { isStopped }, aviso = { n -> aviso("Lendo ${e.rotulo}: $n fotos e vídeos…") }) { m ->
+            Duplicadas.dupDaMensagem(m)?.let { itens += it }
+        }
+        if (isStopped) throw CancellationException("parado")
+        aviso("Comparando ${itens.size} fotos e vídeos…")
+        val plano = Dedup.plan(itens)
+        Duplicadas.salvarApagar(applicationContext, plano.delete, soEstas = true)
+        return Duplicadas.resumir(plano, itens.size, true, e.rotulo)
+    }
+
     private fun publicar(r: Duplicadas.Resumo) {
         Duplicadas.resultado.value = r
         Duplicadas.salvar(applicationContext, r)
@@ -247,6 +322,18 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         runCatching { setForeground(info("Preparando…")) }
         val keep = KeepAlive(applicationContext).also { it.acquire() }
         try {
+            val chat = inputData.getLong("chat", 0L)
+            if (chat != 0L) {
+                val e = EscolhaTopico(chat, inputData.getString("chatTitulo") ?: "", inputData.getInt("topico", 0), inputData.getString("topicoNome") ?: "")
+                Td.init(applicationContext)
+                if (!Td.awaitReady(60_000)) { Duplicadas.estado.value = "Sem conexão com o Telegram. Tente de novo."; return Result.success() }
+                val r = conferirTopico(e)
+                publicar(r)
+                val fim = "Em ${e.rotulo}: " + r.texto + " Nada foi apagado."
+                Duplicadas.estado.value = fim
+                Duplicadas.notificarFim(applicationContext, fim)
+                return Result.success()
+            }
             // 1) resposta rápida com o que o app já sabe
             aviso("Conferindo a lista guardada…")
             val rapido = conferir(false)
