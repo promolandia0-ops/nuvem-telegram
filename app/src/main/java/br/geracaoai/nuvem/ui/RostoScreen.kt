@@ -8,6 +8,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -97,6 +99,20 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
     val ordem = remember(fortes, parecidos) { (fortes + parecidos).map { it.ci } }
     val selecionando = selecionados.isNotEmpty()
     fun chave(ci: CloudItem) = ci.chatId to ci.msgId
+    val grade = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    // achou o rosto -> desce pro passo 2; começaram a aparecer resultados -> desce até eles
+    LaunchedEffect(escolhido, candidatos.size) { if (candidatos.isNotEmpty() && (escolhido >= 0 || candidatos.size == 1)) runCatching { grade.animateScrollToItem(1) } }
+    val temAchados = achados.isNotEmpty()
+    LaunchedEffect(temAchados) { if (temAchados) runCatching { grade.animateScrollToItem(2) } }
+    fun abrirRef(r: BuscaRosto.Ref) {
+        val n = r.nuvem
+        if (n != null) { onOpen(listOf(n), 0); return }
+        val u = r.uri ?: return
+        runCatching {
+            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(u, if (r.video) "video/*" else "image/*")
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize()) {
@@ -106,7 +122,7 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                 Text("Buscar por rosto", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 if (temPessoa || refs.isNotEmpty()) TextButton({ esquecer = true }, enabled = !rodando && !analisando) { Text("Esquecer") }
             }
-            LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 120.dp),
+            LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.fillMaxSize(), state = grade, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 120.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "quem") {
                     GlassCard(Modifier.padding(vertical = 4.dp), radius = 20.dp, padding = 14.dp) {
@@ -118,7 +134,8 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(if (r.video) Icons.Rounded.Movie else Icons.Rounded.Image, null)
                                 Spacer(Modifier.width(8.dp))
-                                Text(r.rotulo, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(r.rotulo, Modifier.weight(1f).clickable { abrirRef(r) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton({ abrirRef(r) }) { Icon(Icons.Rounded.PlayArrow, "Ver") }
                                 IconButton({ BuscaRosto.tirarRef(i) }, enabled = !analisando) { Icon(Icons.Rounded.Close, "Tirar") }
                             }
                         }
@@ -139,8 +156,10 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                         refEstado?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
                         if (candidatos.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                candidatos.take(6).forEachIndexed { i, cand ->
+                            if (candidatos.size > 1) Text("Achei ${candidatos.size} rostos diferentes. Arraste pro lado pra ver todos e toque no seu.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                candidatos.forEachIndexed { i, cand ->
                                     val on = i == escolhido
                                     Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable { BuscaRosto.escolherPessoa(app, i) }.padding(2.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -154,7 +173,8 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                                     }
                                 }
                             }
-                            if (candidatos.size > 1 && escolhido < 0) Text("Toque no rosto da pessoa.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            if (escolhido >= 0 || candidatos.size == 1) Text("Rosto escolhido. Agora escolha o tópico abaixo e toque em \"Procurar no meu backup\": os vídeos achados aparecem embaixo, é só tocar pra assistir.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         } else if (temPessoa && refs.isEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Text("✔ Rosto da última busca guardado. Pode procurar de novo ou escolher outras referências.", style = MaterialTheme.typography.bodySmall)
@@ -198,7 +218,7 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                 }
                 if (fortes.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "hf") {
-                        Text("Com certeza (${fortes.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+                        Text("Com certeza (${fortes.size}) — toque pra assistir", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
                     }
                     items(fortes, key = { "f${it.ci.chatId}_${it.ci.msgId}" }) { a ->
                         Celula(a.ci, chave(a.ci) in selecionados, selecionando,
@@ -258,6 +278,7 @@ private fun <T> Set<T>.xor(x: T): Set<T> = if (x in this) this - x else this + x
 private fun Celula(ci: CloudItem, on: Boolean, selecionando: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
     Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)) {
         Thumb(ci, Modifier.fillMaxSize())
+        if (ci.isVideo) Icon(Icons.Rounded.PlayCircle, null, Modifier.align(Alignment.Center).size(34.dp), tint = Color.White.copy(0.9f))
         if (on) Icon(Icons.Rounded.CheckCircle, null, Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp), tint = Nv.Cyan)
         else if (selecionando) Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp).clip(CircleShape)
             .background(Color.Black.copy(0.35f)).border(1.5.dp, Color.White.copy(0.8f), CircleShape))

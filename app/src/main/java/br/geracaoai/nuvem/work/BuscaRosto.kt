@@ -107,7 +107,7 @@ object BuscaRosto {
                         .onFailure { if (it is CancellationException) throw it; DiagLog.log("ROSTO", "referência falhou", it) }
                 }
                 obsRef = obs
-                val grupos = RostoLogica.agrupar(obs)
+                val grupos = RostoLogica.agrupar(obs).sortedByDescending { it.membros.size } // quem mais aparece primeiro
                 candidatos.value = grupos.map { g -> Candidato(g, recortes.getOrNull(g.membros.first()), g.membros.size) }
                 refEstado.value = when {
                     grupos.isEmpty() -> "Não achei rosto de frente e nítido nas referências. Tente outra foto ou vídeo em que o rosto apareça bem."
