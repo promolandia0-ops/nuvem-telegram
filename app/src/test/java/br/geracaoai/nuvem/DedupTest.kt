@@ -36,13 +36,13 @@ class DedupTest {
         assertTrue("vídeo" in plan.preview)
     }
 
-    @Test fun documentsDedupedByNameAndSizeWhenNoHash() {
+    @Test fun mesmoNomeETamanhoSemHashNaoEhCerteza() {
         val a = item(3, hash = "", size = 200, name = "nota.pdf", mime = "application/pdf", date = 10, unique = "")
         val b = item(4, hash = "", size = 200, name = "nota.pdf", mime = "application/pdf", date = 11, unique = "")
-        assertEquals("n:nota.pdf:200", Dedup.groupKey(b))
-        val plan = Dedup.plan(listOf(a, b))
-        assertEquals(listOf(3L), plan.keep.map { it.msgId })
-        assertEquals(listOf(4L), plan.delete.map { it.msgId })
+        assertNull(Dedup.groupKey(b))
+        assertTrue(Dedup.plan(listOf(a, b)).delete.isEmpty())
+        // foto com mesmo nome e tamanho, mas em dias diferentes: pode ser outra foto
+        assertTrue(Dedup.plan(listOf(foto(1, "IMG_0001.jpg", 900, 1_000_000), foto(2, "IMG_0001.jpg", 900, 90_000_000))).delete.isEmpty())
     }
 
     @Test fun uniqueIdPlusSizeGroupsWhenHashMissing() {
@@ -99,9 +99,10 @@ class DedupTest {
         assertEquals(2L, p.grupos[0].sobra.single().msgId)
     }
 
-    @Test fun mesmoNomeSemPreviaMasMesmaDataJunta() {
+    @Test fun mesmoNomeEMesmaDataSemPreviaNaoApaga() {
+        // sem a imagem para comparar não dá certeza absoluta
         val p = Dedup.plan(listOf(foto(1, "foto_praia.jpg", 900, 5_000), foto(2, "foto_praia.jpg", 300, 6_500)))
-        assertEquals(1, p.deleteCount)
+        assertTrue(p.delete.isEmpty())
     }
 
     @Test fun mesmoNomeEmDiasDiferentesNaoJunta() {
@@ -126,11 +127,25 @@ class DedupTest {
         assertTrue(p.delete.isEmpty())
     }
 
-    @Test fun videoMandadoDeNovoJuntaPeloNomeDataETamanho() {
-        fun v(id: Long, name: String, size: Long, taken: Long) = DupItem(id, 1, name, "video/mp4", size, taken, 0, "Camera", "h$id", "", false)
-        assertEquals(1, Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1 (1).mp4", 7_000_000, 7_000))).deleteCount)
+    @Test fun videoMandadoDeNovoJuntaPeloNomeDataEImagem() {
+        val s = sig(7)
+        fun v(id: Long, name: String, size: Long, taken: Long, fina: ByteArray? = s) =
+            DupItem(id, 1, name, "video/mp4", size, taken, 0, "Camera", "h$id", "", false, fina, 40, 30)
+        assertEquals(1, Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1 (1).mp4", 7_000_000, 7_000, ruido(s, 2, 3)))).deleteCount)
+        // tamanho muito diferente, data diferente ou imagem diferente: não junta
         assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1.mp4", 2_000_000, 7_000))).delete.isEmpty())
         assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1.mp4", 9_000_000, 80_000_000))).delete.isEmpty())
+        assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000), v(2, "VID_1.mp4", 9_000_000, 7_000, sig(8)))).delete.isEmpty())
+        // sem prévia: só se o tamanho for exatamente o mesmo
+        assertTrue(Dedup.plan(listOf(v(1, "VID_1.mp4", 10_000_000, 7_000, null), v(2, "VID_1.mp4", 9_000_000, 7_000, null))).delete.isEmpty())
+    }
+
+    @Test fun sempreFicaPeloMenosUmDeCada() {
+        val s = sig(4)
+        val itens = (1..6).map { foto(it.toLong(), "IMG_9.jpg", 1000L * it, 9_000, hash = "mesmo", fina = s) }
+        val p = Dedup.plan(itens)
+        assertEquals(5, p.deleteCount)
+        assertEquals(listOf(1L), p.keep.map { it.msgId })
     }
 
     @Test fun fotoEOriginalDelaNaoSaoDuplicadas() {

@@ -59,8 +59,7 @@ object Dedup {
     fun groupKey(item: DupItem): String? {
         if (item.hash.isNotBlank()) return "h:${item.hash}"
         if (item.uniqueId.isNotBlank()) return "u:${item.uniqueId}:${item.size}"
-        val n = item.name.trim()
-        if (n.isNotBlank() && n != "item" && item.size > 0) return "n:${n.lowercase()}:${item.size}"
+        // nome+tamanho sozinho NÃO é certeza (dois arquivos diferentes podem ter o mesmo nome e tamanho)
         return null
     }
 
@@ -123,20 +122,13 @@ object Dedup {
     fun mesmaCoisa(a: DupItem, b: DupItem): Boolean {
         val t = tipo(a)
         if (t != tipo(b) || t == 'd' || a.isOriginal != b.isOriginal) return false
+        // certeza absoluta: mesmo nome E mesma data da foto/vídeo E mesma imagem
         val na = nomeBase(a.name)
-        val nomeIgual = nomeServe(na) && na == nomeBase(b.name)
+        if (!nomeServe(na) || na != nomeBase(b.name)) return false
+        if (!tempoPerto(a, b)) return false
         val v = visual(a, b)
-        if (v >= 0f && v < VISUAL_DIFERENTE) return false
-        return if (t == 'f') when {
-            nomeIgual && tempoPerto(a, b) -> v < 0f || v >= VISUAL_COM_NOME
-            nomeIgual && semData(a, b) -> v >= VISUAL_SO
-            tempoPerto(a, b) -> v >= VISUAL_SO
-            else -> false
-        } else when {
-            nomeIgual && tempoPerto(a, b) -> proporcao(a, b) >= 0.5f && (v < 0f || v >= VISUAL_COM_NOME)
-            nomeIgual && semData(a, b) -> proporcao(a, b) >= 0.98f && (v < 0f || v >= VISUAL_COM_NOME)
-            else -> false
-        }
+        return if (t == 'f') v >= VISUAL_COM_NOME
+        else proporcao(a, b) >= 0.5f && (v >= VISUAL_COM_NOME || (v < 0f && a.size == b.size))
     }
 
     /** Junta as cópias do mesmo arquivo: chave exata (hash, id do Telegram, nome+tamanho) e cópias quase iguais. */

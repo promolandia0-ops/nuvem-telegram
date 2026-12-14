@@ -391,7 +391,7 @@ fun DupCleanRow() {
             rodando || apagando -> estado ?: if (apagando) "Apagando…" else "Procurando…"
             estado != null -> estado!!
             res != null -> res!!.texto
-            else -> "Acha fotos, vídeos e arquivos repetidos no Telegram, até os que foram mandados de novo depois de restaurar. Continua procurando mesmo se você sair do app."
+            else -> "Acha fotos e vídeos repetidos no Telegram, até os que foram mandados de novo depois de restaurar. Só conta como repetido quando tem certeza: mesmo arquivo, ou mesmo nome, mesma data e mesma imagem. Continua mesmo se você sair do app."
         }, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(10.dp))
         if (rodando || apagando) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))

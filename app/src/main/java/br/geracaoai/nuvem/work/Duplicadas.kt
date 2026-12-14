@@ -216,7 +216,8 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         val itens = ArrayList<DupItem>(total)
         Db.cadaParaDuplicadas(chats) { ci ->
             if (isStopped) throw CancellationException("parado")
-            itens += paraDup(ci)
+            // só foto e vídeo
+            if (ci.mime.startsWith("image/") || ci.mime.startsWith("video/")) itens += paraDup(ci)
             if (itens.size % 500 == 0) aviso("Conferindo ${itens.size} de $total…")
         }
         aviso("Comparando ${itens.size} fotos, vídeos e arquivos…")
