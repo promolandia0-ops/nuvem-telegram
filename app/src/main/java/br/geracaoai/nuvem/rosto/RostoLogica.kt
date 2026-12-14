@@ -11,7 +11,7 @@ import java.util.Locale
  */
 object RostoLogica {
     /** Muda quando o modelo ou o jeito de extrair muda: o cache antigo deixa de valer. */
-    const val VERSAO_MODELO = 2
+    const val VERSAO_MODELO = 3
 
     /** Rosto que veio de 2+ quadros (média) contra a pessoa: mesmo valor do Player (LIMIAR_ATRIBUIR). */
     const val FORTE = 0.55f
@@ -60,7 +60,10 @@ object RostoLogica {
      * Instantes (ms) da busca funda: [n] pontos espalhados, lidos fora de ordem (meio primeiro)
      * p/ que, se parar cedo, já tenha olhado o vídeo todo por alto.
      */
-    fun planoFundo(durMs: Long, n: Int = FUNDO_QUADROS): List<Long> {
+    /** Quantos quadros olhar num vídeo: 1 a cada 2 s, no mínimo [FUNDO_QUADROS], no máximo 90 (vídeo de 3 min = 90 quadros). */
+    fun quadrosPara(durMs: Long): Int = (durMs / 2000L).toInt().coerceIn(FUNDO_QUADROS, 90)
+
+    fun planoFundo(durMs: Long, n: Int = quadrosPara(durMs)): List<Long> {
         if (durMs <= 0L || n <= 0) return emptyList()
         val base = List(n) { k -> durMs * (2 * k + 1) / (2L * n) }
         return ordemEspalhada(n).map { base[it] }

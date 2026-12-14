@@ -314,6 +314,7 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..15 && !bm.isCharging
     }.getOrDefault(false)
 
+    @Volatile private var alvo: FloatArray? = null
     private val lista = ArrayList<Achado>()
     private val trava = Any()
     private fun publicar(a: Achado) {
@@ -354,7 +355,15 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         val m = runCatching { Td.send(TdApi.GetMessage(ci.chatId, ci.msgId), 20_000) }.getOrNull() ?: return null
         val faces: List<RostoLogica.Face> = if (RostoFontes.ehVideo(m)) {
             val embs = ArrayList<FloatArray>()
-            BuscaRosto.quadrosDoTelegram(m, 0, { isStopped }) { b -> embs += motor.analisar(b).map { it.emb }; !isStopped }
+            // olha o vídeo inteiro (1 quadro a cada 2 s) e para assim que achar a pessoa com certeza
+            val alvoAgora = alvo
+            BuscaRosto.quadrosDoTelegram(m, 0, { isStopped }) { b ->
+                val novos = motor.analisar(b).map { it.emb }
+                embs += novos
+                val achou = alvoAgora != null && novos.isNotEmpty() &&
+                    RostoLogica.melhor(alvoAgora, novos.map { RostoLogica.Face(it, 1) })?.let { it.first >= RostoLogica.FORTE_UNICO } == true
+                !isStopped && !achou
+            }
             if (isStopped) return null
             RostoLogica.trilhas(embs)
         } else {
@@ -382,6 +391,7 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         try {
             if (e.chatId == 0L) { BuscaRosto.estado.value = "Escolha o grupo e o tópico."; return Result.success() }
             val pessoa = BuscaRosto.lerPessoa(applicationContext)
+            alvo = pessoa
             if (pessoa == null) { BuscaRosto.estado.value = "Escolha primeiro o rosto da pessoa."; return Result.success() }
             if (bateriaBaixa()) { BuscaRosto.estado.value = "Bateria baixa: ponha para carregar e tente de novo."; return Result.success() }
             Td.init(applicationContext)
