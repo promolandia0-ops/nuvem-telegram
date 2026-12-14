@@ -11,7 +11,7 @@ import java.util.Locale
  */
 object RostoLogica {
     /** Muda quando o modelo ou o jeito de extrair muda: o cache antigo deixa de valer. */
-    const val VERSAO_MODELO = 1
+    const val VERSAO_MODELO = 2
 
     /** Rosto que veio de 2+ quadros (média) contra a pessoa: mesmo valor do Player (LIMIAR_ATRIBUIR). */
     const val FORTE = 0.55f
@@ -28,7 +28,7 @@ object RostoLogica {
     const val REF_PASSO_MS = 1000L
     const val REF_MAX_QUADROS = 40
     /** Busca funda: poucos quadros por vídeo, lidos em pedaços do Telegram. */
-    const val FUNDO_QUADROS = 4
+    const val FUNDO_QUADROS = 8
     /** Quantos rostos (os melhores) da pessoa entram na média. */
     const val MAX_REF = 24
 

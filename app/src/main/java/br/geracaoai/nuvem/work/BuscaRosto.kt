@@ -250,10 +250,22 @@ object BuscaRosto {
         onde.value = e.rotulo
         estado.value = "Começando…"
         val dados = Data.Builder().putLong("chat", e.chatId).putInt("topico", e.topicoId)
-            .putString("chatTitulo", e.chatTitulo).putString("topicoNome", e.topicoNome).putBoolean("funda", funda).build()
+            .putString("chatTitulo", e.chatTitulo).putString("topicoNome", e.topicoNome).putBoolean("funda", funda)
+            .putLongArray("tams", tamanhosRefs(c)).build()
         WorkManager.getInstance(c).enqueueUniqueWork(NOME, ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<BuscaRostoWorker>().setInputData(dados).build())
     }
+
+    /** Tamanho exato (bytes) dos arquivos de referência: o mesmo arquivo no grupo é achado na hora, com certeza. */
+    private fun tamanhosRefs(c: Context): LongArray = refs.value.mapNotNull { r ->
+        r.nuvem?.size?.takeIf { it > 0 } ?: r.uri?.let { u ->
+            runCatching {
+                c.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { cur ->
+                    if (cur.moveToFirst() && !cur.isNull(0)) cur.getLong(0) else null
+                }
+            }.getOrNull() ?: runCatching { c.contentResolver.openAssetFileDescriptor(u, "r")?.use { it.length } }.getOrNull()
+        }?.takeIf { it > 0 }
+    }.toLongArray()
 
     fun cancelar(c: Context) {
         WorkManager.getInstance(c).cancelUniqueWork(NOME)
@@ -386,6 +398,9 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
             aviso("Achei ${RostoLogica.milhar(total)} fotos e vídeos. Procurando o rosto…", 0, total)
 
             val mt = RostoMotor(applicationContext).also { motor = it }
+            // o mesmo arquivo das referências (mesmo tamanho exato) = achado com certeza, sem precisar olhar o rosto
+            val tams = (inputData.getLongArray("tams") ?: LongArray(0)).toHashSet()
+            if (tams.isNotEmpty()) itens.filter { it.size in tams }.forEach { publicar(Achado(it, 1f, 99)) }
             val duvida = java.util.Collections.synchronizedList(ArrayList<CloudItem>())
             var parouBateria = false
 
@@ -416,12 +431,16 @@ class BuscaRostoWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
             }
 
             // 2) passo leve: miniaturas
-            passo(itens, 3, "", { rostosMiniatura(mt, it) }) { ci, m -> if (funda && RostoLogica.precisaFundo(m)) duvida += ci }
+            // vídeo: a capa quase nunca mostra o rosto direito, então todo vídeo que não deu "com certeza" vai pros quadros
+            passo(itens, 3, "", { rostosMiniatura(mt, it) }) { ci, m ->
+                val forte = m != null && RostoLogica.classificar(m.first, m.second) == RostoLogica.Nivel.FORTE
+                if (funda && !forte && (ci.isVideo || RostoLogica.precisaFundo(m))) duvida += ci
+            }
 
             // 3) busca mais funda (só se ligada), só para quem ficou em dúvida
             if (funda && !isStopped && !parouBateria && duvida.isNotEmpty()) {
                 val emDuvida = ArrayList(duvida)
-                aviso("Busca funda em ${RostoLogica.milhar(emDuvida.size)} fotos e vídeos em dúvida…", 0, emDuvida.size)
+                aviso("Olhando dentro de ${RostoLogica.milhar(emDuvida.size)} vídeos e fotos…", 0, emDuvida.size)
                 passo(emDuvida, 2, "Busca funda: ", { rostosFundo(mt, it) }) { _, _ -> }
             }
 

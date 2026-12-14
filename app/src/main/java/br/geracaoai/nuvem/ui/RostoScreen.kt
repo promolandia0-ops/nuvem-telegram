@@ -70,7 +70,7 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
     val achados by BuscaRosto.achados.collectAsStateWithLifecycle()
     val ondeUltima by BuscaRosto.onde.collectAsStateWithLifecycle()
     var onde by remember { mutableStateOf<EscolhaTopico?>(TgTopicos.lembrar(BuscaRosto.CHAVE_TOPICO)) }
-    var funda by remember { mutableStateOf(Prefs.raw.getBoolean("rosto_funda", false)) }
+    var funda by remember { mutableStateOf(Prefs.raw.getBoolean("rosto_funda2", true)) }
     var escolhendoTopico by remember { mutableStateOf(false) }
     var daNuvem by remember { mutableStateOf(false) }
     var selecionados by remember { mutableStateOf(setOf<Pair<Long, Long>>()) }
@@ -188,11 +188,11 @@ fun RostoScreen(onBack: () -> Unit, onOpen: (List<CloudItem>, Int) -> Unit) {
                         EscolhaTopicoLinha(onde, { escolhendoTopico = true }, enabled = !rodando)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                             Column(Modifier.weight(1f)) {
-                                Text("Busca mais funda (mais lenta)")
+                                Text("Olhar dentro dos vídeos (recomendado)")
                                 Text("Para os que ficaram em dúvida: olha a foto maior e alguns quadros do vídeo, sem baixar o vídeo inteiro.",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Switch(funda, { funda = it; Prefs.raw.edit().putBoolean("rosto_funda", it).apply() }, enabled = !rodando)
+                            Switch(funda, { funda = it; Prefs.raw.edit().putBoolean("rosto_funda2", it).apply() }, enabled = !rodando)
                         }
                         Spacer(Modifier.height(8.dp))
                         if (rodando) OutlinedButton({ BuscaRosto.cancelar(app) }, Modifier.fillMaxWidth().height(52.dp)) {
