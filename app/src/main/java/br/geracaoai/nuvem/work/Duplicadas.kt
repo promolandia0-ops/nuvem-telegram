@@ -341,7 +341,9 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
         if (isStopped) throw CancellationException("parado")
         // Cópias enviadas de novo têm outro id no Telegram e outra data: o que prova que são iguais é o conteúdo.
         // Só para arquivos com o MESMO tamanho exato: lê 1 MB do começo e 1 MB do fim e tira a impressão digital (q:).
-        val suspeitos = itens.filter { it.hash.isBlank() && it.size > 0 }.groupBy { it.mime.substringBefore('/') to it.size }.values.filter { it.size >= 2 }.flatten()
+        // tamanho do arquivo que está no Telegram (o da legenda é o do original no celular)
+        fun tamTg(d: DupItem): Long = arquivos[d.msgId]?.let { if (it.size > 0) it.size else it.expectedSize } ?: 0L
+        val suspeitos = itens.filter { tamTg(it) > 0 }.groupBy { it.mime.substringBefore('/') to tamTg(it) }.values.filter { it.size >= 2 }.flatten()
         if (suspeitos.isNotEmpty()) {
             val novos = HashMap<Long, String>()
             suspeitos.forEachIndexed { k, d ->
@@ -350,7 +352,7 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
                 val f = arquivos[d.msgId] ?: return@forEachIndexed
                 runCatching { impressao(f) }.getOrNull()?.let { novos[d.msgId] = it }
             }
-            for (i in itens.indices) novos[itens[i].msgId]?.let { h -> itens[i] = itens[i].copy(hash = h) }
+            for (i in itens.indices) novos[itens[i].msgId]?.let { h -> itens[i] = itens[i].copy(conteudo = h) }
         }
         aviso("Comparando ${itens.size} fotos e vídeos…")
         val plano = Dedup.plan(itens)

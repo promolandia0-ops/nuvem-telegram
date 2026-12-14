@@ -22,6 +22,8 @@ data class DupItem(
     /** Largura/altura da prévia (para não comparar foto em pé com foto deitada). */
     val w: Int = 0,
     val h: Int = 0,
+    /** Impressão do conteúdo do arquivo que está NO Telegram (tamanho + 1º MB + último MB), quando conferida. */
+    val conteudo: String = "",
 ) {
     val isVideo get() = mime.startsWith("video/")
     val isPhoto get() = mime.startsWith("image/")
@@ -61,6 +63,18 @@ object Dedup {
         if (item.uniqueId.isNotBlank()) return "u:${item.uniqueId}:${item.size}"
         // nome+tamanho sozinho NÃO é certeza (dois arquivos diferentes podem ter o mesmo nome e tamanho)
         return null
+    }
+
+    /**
+     * TODAS as chaves exatas do item. Duas cópias são o mesmo arquivo se tiverem QUALQUER chave igual
+     * (antes só valia a primeira: se uma cópia tinha hash e a outra não, ou hashes de tipos diferentes, nunca juntava).
+     */
+    fun groupKeys(item: DupItem): List<String> {
+        val ks = ArrayList<String>(3)
+        if (item.hash.isNotBlank()) ks += "h:${item.hash}"
+        if (item.conteudo.isNotBlank()) ks += "h:${item.conteudo}"
+        if (item.uniqueId.isNotBlank()) ks += "u:${item.uniqueId}:${item.size}"
+        return ks
     }
 
     /** Mais antigo primeiro (data da mensagem, depois data da mídia, depois id). */
@@ -141,7 +155,7 @@ object Dedup {
 
         // 1) chave exata
         val primeiro = HashMap<String, Int>()
-        for (i in 0 until n) { val k = groupKey(items[i]) ?: continue; val p = primeiro.putIfAbsent(k, i); if (p != null) unir(p, i) }
+        for (i in 0 until n) for (k in groupKeys(items[i])) { val p = primeiro.putIfAbsent(k, i); if (p != null) unir(p, i) }
 
         // 2) mesmo nome (sem extensão / " (1)"): compara dentro do grupo de nome
         val porNome = HashMap<String, MutableList<Int>>()

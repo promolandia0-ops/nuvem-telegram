@@ -167,4 +167,16 @@ class DedupTest {
         assertTrue(p.delete.isEmpty())
         assertTrue("demorou ${System.currentTimeMillis() - t} ms", System.currentTimeMillis() - t < 10_000)
     }
+
+    @Test fun qualquerChaveIgualJunta() {
+        // uma cópia tem hash na legenda e a outra não, mas é o mesmo arquivo do Telegram
+        val a = DupItem(1, 1, "a.jpg", "image/jpeg", 500, 0, 10, "Pamela", "q:aaa", "UID", false)
+        val b = DupItem(2, 1, "b.jpg", "image/jpeg", 500, 0, 20, "Pamela", "", "UID", false)
+        // reenviada: outro id do Telegram e hash de outro tipo, mas o conteúdo conferido é igual
+        val c = DupItem(3, 1, "c.jpg", "image/jpeg", 700, 0, 30, "Pamela", "sha-x", "U3", false, conteudo = "q:igual")
+        val d = DupItem(4, 1, "d.jpg", "image/jpeg", 700, 0, 40, "Pamela", "sha-y", "U4", false, conteudo = "q:igual")
+        val e = DupItem(5, 1, "e.jpg", "image/jpeg", 700, 0, 50, "Pamela", "sha-z", "U5", false, conteudo = "q:outro")
+        val p = Dedup.plan(listOf(a, b, c, d, e))
+        assertEquals(setOf(2L, 4L), p.delete.map { it.msgId }.toSet())
+    }
 }
