@@ -131,7 +131,9 @@ class RendererController(private val device: TvDevice) {
 
 object DlnaMetadata {
     const val PROTOCOL_FLAGS = "DLNA.ORG_OP=01;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-    fun protocol(mime: String) = "http-get:*:$mime:$PROTOCOL_FLAGS"
+    /** Foto: as TVs (Samsung principalmente) só aceitam JPEG marcado como JPEG_LRG e sem "streaming". */
+    const val PROTOCOL_FOTO = "DLNA.ORG_PN=JPEG_LRG;DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00900000000000000000000000000000"
+    fun protocol(mime: String) = if (mime == "image/jpeg") "http-get:*:image/jpeg:$PROTOCOL_FOTO" else "http-get:*:$mime:$PROTOCOL_FLAGS"
     fun didl(title: String, uri: String, mime: String, video: Boolean = true) =
         "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +

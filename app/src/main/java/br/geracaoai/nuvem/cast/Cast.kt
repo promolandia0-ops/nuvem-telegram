@@ -54,7 +54,8 @@ object Cast {
                 CastServer.Fonte(p.fileId, p.size, mimeDe(p.mime, ci.name, true), ci.name, if (p.complete) p.path else "")
             } else {
                 val path = Repo.viewPath(ci) ?: return@withContext falhou("Não deu pra baixar a foto.")
-                CastServer.Fonte(0, java.io.File(path).length(), mimeDe(ci.mime, ci.name, false), ci.name, path)
+                val jpg = jpegParaTv(c, path) ?: return@withContext falhou("Não deu pra preparar a foto pra TV.")
+                CastServer.Fonte(0, jpg.length(), "image/jpeg", ci.name, jpg.path)
             }
             servindo.value = null
             val url = CastServer.servir(fonte) ?: return@withContext falhou("O celular não está no Wi-Fi. Conecte no mesmo Wi-Fi da TV.")
@@ -85,7 +86,8 @@ object Cast {
                 CastServer.Fonte(p.fileId, p.size, mimeDe(p.mime, ci.name, true), ci.name, if (p.complete) p.path else "")
             } else {
                 val path = Repo.viewPath(ci) ?: return@withContext "Não deu pra baixar a foto."
-                CastServer.Fonte(0, java.io.File(path).length(), mimeDe(ci.mime, ci.name, false), ci.name, path)
+                val jpg = jpegParaTv(c, path) ?: return@withContext "Não deu pra preparar a foto pra TV."
+                CastServer.Fonte(0, jpg.length(), "image/jpeg", ci.name, jpg.path)
             }
             val url = CastServer.servir(fonte, soNoCelular = true) ?: return@withContext "Não deu pra preparar o vídeo."
             servindo.value = ci.name
@@ -151,6 +153,27 @@ object Cast {
         scope.launch { runCatching { r?.stop() }; CastServer.parar() }
         c.stopService(Intent(c, CastService::class.java))
     }
+
+    /**
+     * A TV não abre HEIC, WebP, PNG grande nem JPEG gigante ("formato não suportado").
+     * Converte qualquer foto num JPEG comum de no máximo 3840 px (já virado do jeito certo) e manda esse.
+     */
+    private var fotoN = 0
+    private fun jpegParaTv(c: Context, path: String): java.io.File? = runCatching {
+        val src = android.graphics.ImageDecoder.createSource(java.io.File(path))
+        val bmp = android.graphics.ImageDecoder.decodeBitmap(src) { dec, info, _ ->
+            dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width; val h = info.size.height
+            val maior = maxOf(w, h)
+            if (maior > 3840) { val k = 3840.0 / maior; dec.setTargetSize((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1)) }
+        }
+        val dir = java.io.File(c.cacheDir, "tv").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        // nome novo a cada foto: algumas TVs guardam a anterior se o endereço for igual
+        val out = java.io.File(dir, "foto_${++fotoN}.jpg")
+        try { out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } } finally { bmp.recycle() }
+        out.takeIf { it.length() > 0 }
+    }.onFailure { DiagLog.log("TV", "converter foto", it) }.getOrNull()
 
     private fun mimeDe(m: String, nome: String, video: Boolean): String {
         if (m.isNotBlank() && m.contains('/') && m != "application/octet-stream") return m

@@ -53,6 +53,7 @@ object CastServer {
         fonte = f
         val port = garantir().localPort
         val ext = f.nome.substringAfterLast('.', "mp4").lowercase().filter { it.isLetterOrDigit() }.take(5).ifBlank { "mp4" }
+        if (f.mime == "image/jpeg") return "http://$ip:$port/$token/foto.jpg"
         return "http://$ip:$port/$token/video.$ext"
     }
 
@@ -90,8 +91,8 @@ object CastServer {
             val parcial = hdr["range"] != null
             val h = linkedMapOf(
                 "Content-Type" to f.mime, "Content-Length" to len.toString(), "Accept-Ranges" to "bytes",
-                "transferMode.dlna.org" to "Streaming",
-                "contentFeatures.dlna.org" to "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+                "transferMode.dlna.org" to if (f.mime.startsWith("image/")) "Interactive" else "Streaming",
+                "contentFeatures.dlna.org" to if (f.mime == "image/jpeg") DlnaMetadata.PROTOCOL_FOTO else "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
                 "Cache-Control" to "no-cache", "Connection" to "close",
             )
             if (parcial) h["Content-Range"] = "bytes $ini-$fim/$total"
