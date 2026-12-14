@@ -169,13 +169,7 @@ object Dedup {
             }
         }
 
-        // 3) fotos de nomes diferentes, mesma data, prévia praticamente idêntica
-        val fotos = (0 until n).filter { items[it].isPhoto && !items[it].isOriginal && items[it].taken > 0 && items[it].fina != null }
-            .sortedBy { items[it].taken }
-        for (x in fotos.indices) {
-            var y = x + 1
-            while (y < fotos.size && y - x <= 60 && items[fotos[y]].taken - items[fotos[x]].taken <= TEMPO_MS) { testar(fotos[x], fotos[y]); y++ }
-        }
+        // (fotos de nomes diferentes NÃO juntam: fotos tiradas em sequência são parecidas e apagar não tem volta)
 
         val grupos = LinkedHashMap<Int, MutableList<DupItem>>()
         for (i in 0 until n) grupos.getOrPut(raiz(i)) { ArrayList() } += items[i]

@@ -114,16 +114,11 @@ class DedupTest {
         assertTrue(p.delete.isEmpty())
     }
 
-    @Test fun fotosDeNomesDiferentesSoJuntamSeIdenticasENaMesmaHora() {
+    @Test fun fotosDeNomesDiferentesNuncaJuntam() {
         val s = sig(3)
+        // mesmo idênticas e no mesmo segundo (rajada): nomes diferentes = fotos diferentes, não apaga
         val iguais = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 10_500, fina = s.copyOf())))
-        assertEquals(1, iguais.deleteCount)
-        // rajada: parecidas mas não idênticas → não junta
-        val rajada = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 10_500, fina = ruido(s, 5, 40))))
-        assertTrue(rajada.delete.isEmpty())
-        // idênticas mas em horas diferentes → não junta (pode ser foto de foto)
-        val longe = Dedup.plan(listOf(foto(1, "a.jpg", 900, 10_000, fina = s), foto(2, "b.jpg", 500, 99_000_000, fina = s.copyOf())))
-        assertTrue(longe.delete.isEmpty())
+        assertTrue(iguais.delete.isEmpty())
     }
 
     @Test fun nomeGenericoNaoJuntaSozinho() {

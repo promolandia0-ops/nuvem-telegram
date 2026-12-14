@@ -113,6 +113,84 @@ object Duplicadas {
     }
 
     internal fun notifId() = NOTIF
+
+    // ---- apagar as cópias a mais (só pelo botão, depois de confirmar) ----
+    const val NOME_APAGAR = "duplicadas_apagar"
+    private const val ARQ_APAGAR = "duplicadas_apagar.json"
+    val apagando = MutableStateFlow(false)
+
+    /** Guarda quais mensagens são cópias a mais (a mais antiga de cada arquivo nunca entra aqui). */
+    fun salvarApagar(c: Context, sobra: List<DupItem>) {
+        val a = JSONArray(); sobra.forEach { a.put(JSONArray().put(it.chatId).put(it.msgId).put(it.size)) }
+        runCatching { File(c.filesDir, ARQ_APAGAR).writeText(a.toString()) }
+    }
+
+    fun lerApagar(c: Context): List<DupItem> = runCatching {
+        val a = JSONArray(File(c.filesDir, ARQ_APAGAR).readText())
+        (0 until a.length()).map { i -> val x = a.getJSONArray(i)
+            DupItem(x.getLong(1), x.getLong(0), "", "", x.optLong(2), 0, 0, "", "", "", false) }
+    }.getOrDefault(emptyList())
+
+    fun iniciarApagar(c: Context) {
+        apagando.value = true
+        estado.value = "Apagando as cópias a mais…"
+        WorkManager.getInstance(c).enqueueUniqueWork(NOME_APAGAR, ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<ApagarDuplicadasWorker>().build())
+    }
+
+    fun cancelarApagar(c: Context) {
+        WorkManager.getInstance(c).cancelUniqueWork(NOME_APAGAR)
+        apagando.value = false
+        estado.value = "Parou de apagar. Procure de novo para ver o que ainda sobrou."
+    }
+
+    internal fun terminouDeApagar(c: Context, n: Int, bytes: Long) {
+        runCatching { File(c.filesDir, ARQ_APAGAR).delete() }
+        runCatching { File(c.filesDir, ARQ).delete() }
+        resultado.value = null
+    }
+}
+
+class ApagarDuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+    private fun info(t: String) = ForegroundInfo(Duplicadas.notifId(), NotificationCompat.Builder(applicationContext, Backup.CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat).setContentTitle("Apagando duplicadas").setContentText(t)
+        .addAction(0, "Parar", Tarefas.acao(applicationContext, Duplicadas.NOME_APAGAR))
+        .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setProgress(1, 0, true).build(),
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+
+    override suspend fun getForegroundInfo() = info("Preparando…")
+
+    override suspend fun doWork(): Result {
+        runCatching { setForeground(info("Preparando…")) }
+        val keep = KeepAlive(applicationContext).also { it.acquire() }
+        try {
+            val sobra = Duplicadas.lerApagar(applicationContext)
+            if (sobra.isEmpty()) { Duplicadas.estado.value = "Nada para apagar. Procure as duplicadas de novo."; return Result.success() }
+            Td.init(applicationContext)
+            if (!Td.awaitReady(60_000)) { Duplicadas.estado.value = "Sem conexão com o Telegram. Tente de novo."; return Result.success() }
+            val bytes = sobra.sumOf { it.size.coerceAtLeast(0) }
+            var ultimo = 0L
+            val n = Repo.deleteDuplicates(DupPlan(emptyList(), sobra)) { d, t ->
+                val msg = "Apagando $d de $t cópias a mais…"
+                Duplicadas.estado.value = msg
+                val agora = System.currentTimeMillis()
+                if (agora - ultimo > 800) { ultimo = agora; runCatching { setForegroundAsync(info(msg)) } }
+            }
+            ActionLog.add("duplicadas", "Apagou $n cópias a mais no Telegram (ficou a mais antiga de cada).", n, bytes)
+            Duplicadas.terminouDeApagar(applicationContext, n, bytes)
+            val fim = "Pronto: $n cópias a mais apagadas (${formatSize(bytes)}). Ficou a mais antiga de cada arquivo."
+            Duplicadas.estado.value = fim
+            Duplicadas.notificarFim(applicationContext, fim)
+            return Result.success()
+        } catch (e: CancellationException) {
+            Duplicadas.estado.value = "Parou de apagar. Procure de novo para ver o que ainda sobrou."
+            throw e
+        } catch (e: Exception) {
+            DiagLog.log("DUPLICADAS", "apagar falhou", e)
+            Duplicadas.estado.value = "Não terminou de apagar: ${e.message ?: "erro"}. Procure de novo e apague o que sobrou."
+            return Result.success()
+        } finally { keep.release(); Duplicadas.apagando.value = false }
+    }
 }
 
 class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
@@ -142,7 +220,9 @@ class DuplicadasWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx,
             if (itens.size % 500 == 0) aviso("Conferindo ${itens.size} de $total…")
         }
         aviso("Comparando ${itens.size} fotos, vídeos e arquivos…")
-        return Duplicadas.resumir(Dedup.plan(itens), itens.size, completo)
+        val plano = Dedup.plan(itens)
+        Duplicadas.salvarApagar(applicationContext, plano.delete)
+        return Duplicadas.resumir(plano, itens.size, completo)
     }
 
     private fun paraDup(ci: CloudItem): DupItem {

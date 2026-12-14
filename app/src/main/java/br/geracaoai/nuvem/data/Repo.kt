@@ -1725,8 +1725,7 @@ object Repo {
         Dedup.plan(collectDupItems(onProgress))
 
     suspend fun deleteDuplicates(plan: DupPlan, onProgress: ((Int, Int) -> Unit)? = null): Int = withContext(Dispatchers.IO) {
-        // DESLIGADO: nada é apagado da nuvem em massa
-        if (true) return@withContext 0
+        // Só roda pelo botão "Apagar cópias a mais", depois da confirmação do usuário. Fica a cópia mais antiga.
         val byChat = plan.delete.groupBy { it.chatId }
         var done = 0
         val total = plan.delete.size

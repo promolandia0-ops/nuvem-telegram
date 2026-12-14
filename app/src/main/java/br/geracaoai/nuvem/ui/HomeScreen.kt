@@ -331,7 +331,7 @@ fun BackupScreen(
     if (showDups) ModalBottomSheet({ showDups = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.testTag(FeatureTags.PANE_DUPLICADAS).padding(16.dp).navigationBarsPadding()) {
             Text("Duplicadas", style = MaterialTheme.typography.titleLarge)
-            Text("Acha fotos, vídeos e arquivos repetidos no Telegram. Roda em segundo plano e só mostra: não apaga nada.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Acha fotos, vídeos e arquivos repetidos no Telegram. Roda em segundo plano. Depois você pode apagar as cópias a mais (fica a mais antiga).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
             DupCleanRow()
             Spacer(Modifier.height(24.dp))

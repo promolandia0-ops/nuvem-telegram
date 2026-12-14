@@ -374,24 +374,55 @@ fun DupCleanRow() {
         }
         if (ativo) br.geracaoai.nuvem.work.Duplicadas.rodando.value = true
     }
+    val apagando by br.geracaoai.nuvem.work.Duplicadas.apagando.collectAsStateWithLifecycle()
+    var confirmar by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val ativo = withContext(Dispatchers.IO) {
+            runCatching {
+                WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(br.geracaoai.nuvem.work.Duplicadas.NOME_APAGAR).get()
+                    .any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+            }.getOrDefault(false)
+        }
+        if (ativo) br.geracaoai.nuvem.work.Duplicadas.apagando.value = true
+    }
     var mostrar by remember { mutableIntStateOf(30) }
     Column(Modifier.fillMaxWidth()) {
         Text(when {
-            rodando -> estado ?: "Procurando…"
+            rodando || apagando -> estado ?: if (apagando) "Apagando…" else "Procurando…"
             estado != null -> estado!!
             res != null -> res!!.texto
             else -> "Acha fotos, vídeos e arquivos repetidos no Telegram, até os que foram mandados de novo depois de restaurar. Continua procurando mesmo se você sair do app."
         }, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(10.dp))
-        if (rodando) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
-        Button({ br.geracaoai.nuvem.work.Duplicadas.iniciar(ctx.applicationContext) }, Modifier.fillMaxWidth().height(56.dp), enabled = !rodando) {
+        if (rodando || apagando) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
+        val achou = res
+        if (achou != null && achou.sobra > 0 && !rodando && !apagando) {
+            Button({ confirmar = true }, Modifier.fillMaxWidth().height(56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) {
+                Icon(Icons.Rounded.DeleteSweep, null); Spacer(Modifier.width(10.dp))
+                Text("Apagar ${achou.sobra} cópias a mais (${formatSize(achou.bytes)})", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (apagando) OutlinedButton({ br.geracaoai.nuvem.work.Duplicadas.cancelarApagar(ctx.applicationContext) }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("Parar de apagar") }
+        Button({ br.geracaoai.nuvem.work.Duplicadas.iniciar(ctx.applicationContext) }, Modifier.fillMaxWidth().height(56.dp), enabled = !rodando && !apagando) {
             Icon(Icons.Rounded.ContentCopy, null); Spacer(Modifier.width(10.dp))
             Text(if (rodando) "Procurando…" else if (res != null) "Procurar de novo" else "Procurar duplicadas", fontWeight = FontWeight.SemiBold)
         }
         if (rodando) OutlinedButton({ br.geracaoai.nuvem.work.Duplicadas.cancelar(ctx.applicationContext) }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Parar a busca") }
         Spacer(Modifier.height(6.dp))
-        Text("Apagar está desligado por segurança: nada é apagado do Telegram nem do celular.",
+        Text("Só apaga quando você toca em Apagar e confirma. Fica sempre a cópia mais antiga de cada arquivo; nada é apagado do celular.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (confirmar && achou != null) AlertDialog(
+            { confirmar = false },
+            title = { Text("Apagar as cópias a mais?") },
+            text = { Text("${achou.sobra} cópias a mais (${formatSize(achou.bytes)}) em ${achou.totalGrupos} arquivos repetidos. " +
+                "Fica a cópia mais antiga de cada um. As outras são apagadas do Telegram de vez (não tem lixeira). " +
+                "Continua em segundo plano mesmo se você sair do app.") },
+            confirmButton = { Button({ confirmar = false; br.geracaoai.nuvem.work.Duplicadas.iniciarApagar(ctx.applicationContext) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White)) { Text("Apagar") } },
+            dismissButton = { TextButton({ confirmar = false }) { Text("Cancelar") } },
+        )
         val r = res
         if (r != null && r.grupos.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
