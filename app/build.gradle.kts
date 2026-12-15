@@ -4,7 +4,7 @@ val ks = Properties().apply { val f = rootProject.file("keystore/keystore.proper
 android {
   namespace = "br.geracaoai.nuvem"
   compileSdk = 35
-  defaultConfig { applicationId = "br.geracaoai.nuvem"; minSdk = 30; targetSdk = 35; versionCode = 19 + (project.findProperty("vcRun")?.toString()?.toIntOrNull() ?: 0) - 1; versionName = "1.22.9"
+  defaultConfig { applicationId = "br.geracaoai.nuvem"; minSdk = 30; targetSdk = 35; versionCode = 19 + (project.findProperty("vcRun")?.toString()?.toIntOrNull() ?: 0) - 1; versionName = "1.23.0"
     ndk { abiFilters += listOf("arm64-v8a") } }
   signingConfigs { create("ci") { storeFile = rootProject.file("ci-debug.keystore"); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android" }; create("release") { if (ks.isNotEmpty()) { storeFile = rootProject.file(ks["storeFile"] as String); storePassword = ks["storePassword"] as String; keyAlias = ks["keyAlias"] as String; keyPassword = ks["keyPassword"] as String } } }
   buildTypes { getByName("debug") { signingConfig = signingConfigs.getByName("ci"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }; release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"); signingConfig = signingConfigs.getByName("release") } }
@@ -27,6 +27,9 @@ dependencies {
   implementation("androidx.work:work-runtime-ktx:2.9.1")
   implementation("androidx.media3:media3-exoplayer:1.4.1")
   implementation("androidx.media3:media3-ui:1.4.1")
+  implementation("androidx.media3:media3-transformer:1.4.1")
+  implementation("androidx.media3:media3-effect:1.4.1")
+  implementation("androidx.media3:media3-common:1.4.1")
   implementation("io.coil-kt:coil-compose:2.7.0")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
   implementation("io.github.tdlib-android:core:0.1.1")

@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -131,6 +132,7 @@ fun VideoPlayer(
     var info by remember { mutableStateOf(false) }
     var confirmDel by remember { mutableStateOf(false) }
     var tvDialog by remember { mutableStateOf(false) }
+    var copiaTv by remember { mutableStateOf(false) }
     var hud by remember { mutableStateOf<String?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var aspecto by remember { mutableStateOf(ModoAspecto.AJUSTAR) }
@@ -472,6 +474,8 @@ fun VideoPlayer(
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Mais opções", tint = Color.White) }
                         DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Criar cópia para TV (MP4)") }, onClick = { menu = false; copiaTv = true },
+                                leadingIcon = { Icon(Icons.Rounded.Transform, null) })
                             DropdownMenuItem(text = { Text("Abrir no TV Magnet") }, onClick = {
                                 menu = false; player?.pause()
                                 scope.launch { br.geracaoai.nuvem.cast.Cast.abrirNoTvMagnet(ctx, ci)?.let { hud = it } }
@@ -593,6 +597,24 @@ fun VideoPlayer(
     }
 
     if (tvDialog) br.geracaoai.nuvem.cast.TransmitirDialog(ci, { tvDialog = false }) { player?.pause() }
+    if (copiaTv) {
+        var giro by remember { mutableStateOf(0) }
+        AlertDialog({ copiaTv = false },
+            icon = { Icon(Icons.Rounded.Transform, null) },
+            title = { Text("Criar cópia para TV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("O celular converte para MP4 (H.264 + AAC, até 1080p), que qualquer TV abre, e envia a cópia para o mesmo lugar com \"(TV)\" no nome. O original não muda. Roda em segundo plano.")
+                    listOf(0 to "Não girar", 90 to "Deitar (girar 90° para a direita)", 270 to "Deitar (girar 90° para a esquerda)").forEach { (g, t) ->
+                        Row(Modifier.fillMaxWidth().clickable { giro = g }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(giro == g, { giro = g }); Text(t)
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button({ copiaTv = false; br.geracaoai.nuvem.work.Converter.pedir(ctx, ci, giro); hud = "Criando cópia para TV… acompanhe na notificação" }) { Text("Criar cópia") } },
+            dismissButton = { TextButton({ copiaTv = false }) { Text("Cancelar") } })
+    }
     if (confirmDel) AlertDialog({ confirmDel = false }, icon = { Icon(Icons.Rounded.Warning, null) },
         title = { Text("Apagar da nuvem?") },
         text = { Text("“${ci.name}” será apagado permanentemente do Telegram. Se não houver cópia no celular, ele será perdido para sempre.") },
