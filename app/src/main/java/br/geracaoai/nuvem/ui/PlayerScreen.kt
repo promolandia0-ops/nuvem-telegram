@@ -466,12 +466,16 @@ fun VideoPlayer(
                     }
                     IconButton({
                         player?.pause()
-                        scope.launch { br.geracaoai.nuvem.cast.Cast.abrirCom(ctx, ci)?.let { hud = it } }
-                    }) { Icon(Icons.Rounded.Cast, "Transmitir com…", tint = Color.White) }
+                        scope.launch { br.geracaoai.nuvem.cast.Cast.transmitirPreferido(ctx, ci)?.let { hud = it } }
+                    }) { Icon(Icons.Rounded.Cast, "Transmitir", tint = Color.White) }
                     IconButton({ locked = true; chrome = false; hud = "Tela bloqueada" }) { Icon(Icons.Rounded.Lock, "Bloquear tela", tint = Color.White) }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Mais opções", tint = Color.White) }
                         DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Abrir no TV Magnet") }, onClick = {
+                                menu = false; player?.pause()
+                                scope.launch { br.geracaoai.nuvem.cast.Cast.abrirNoTvMagnet(ctx, ci)?.let { hud = it } }
+                            }, leadingIcon = { Icon(Icons.Rounded.Tv, null) })
                             DropdownMenuItem(text = { Text("Transmitir com… (Web Video Caster, MX…)") }, onClick = {
                                 menu = false; player?.pause()
                                 scope.launch { br.geracaoai.nuvem.cast.Cast.abrirCom(ctx, ci)?.let { hud = it } }

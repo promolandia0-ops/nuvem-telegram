@@ -74,6 +74,38 @@ object Cast {
     /** Vídeo sendo entregue pra outro app (Web Video Caster, MX Player, Controle Samsung…). */
     val servindo = MutableStateFlow<String?>(null)
 
+    const val TV_MAGNET = "com.promolandia.tvmagnet.controle"
+
+    fun temTvMagnet(c: Context): Boolean = try { c.packageManager.getPackageInfo(TV_MAGNET, 0); true } catch (_: Exception) { false }
+
+    /** Botão Transmitir: usa o TV Magnet quando ele está instalado; senão abre a lista de apps. */
+    suspend fun transmitirPreferido(c: Context, ci: CloudItem): String? =
+        if (ci.isVideo && temTvMagnet(c)) abrirNoTvMagnet(c, ci) else abrirCom(c, ci)
+
+    /**
+     * Entrega o vídeo da nuvem ao TV Magnet (fila + controle remoto + girar na TV). O Nuvem continua servindo o
+     * vídeo direto do Telegram por um endereço local; o TV Magnet lê dele e repassa pra TV. Não precisa baixar antes.
+     */
+    suspend fun abrirNoTvMagnet(c: Context, ci: CloudItem): String? = withContext(Dispatchers.IO) {
+        try {
+            if (!temTvMagnet(c)) return@withContext "Instale o TV Magnet para usar esta opção."
+            val p = Repo.playable(ci)
+            val fonte = CastServer.Fonte(p.fileId, p.size, mimeDe(p.mime, ci.name, true), ci.name, if (p.complete) p.path else "")
+            val url = CastServer.servir(fonte, soNoCelular = true) ?: return@withContext "Não deu pra preparar o vídeo."
+            servindo.value = ci.name
+            c.startForegroundService(Intent(c, CastService::class.java))
+            val dados = android.net.Uri.parse(url).buildUpon()
+                .encodedFragment("title=" + android.net.Uri.encode(ci.name) + "&size=" + p.size).build()
+            val it = Intent(Intent.ACTION_VIEW).setDataAndType(dados, fonte.mime).setPackage(TV_MAGNET)
+                .putExtra(Intent.EXTRA_TITLE, ci.name).putExtra("title", ci.name).putExtra("size", p.size)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            withContext(Dispatchers.Main) { c.startActivity(it) }
+            DiagLog.log("TV", "abrir no TV Magnet: ${ci.name}")
+            null
+        } catch (e: android.content.ActivityNotFoundException) { "Atualize o TV Magnet (a versão instalada não recebe vídeos do Nuvem)."
+        } catch (e: Exception) { "Não deu pra abrir no TV Magnet: ${e.message}" }
+    }
+
     /**
      * "Transmitir com…": abre a lista do Android com os apps de vídeo/transmissão. O Nuvem entrega o
      * vídeo direto do Telegram por um endereço do Wi-Fi de casa, que esses apps (e a TV) conseguem abrir.
