@@ -26,6 +26,7 @@
   <queries>
     <intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="video/*"/></intent>
     <package android:name="moe.shizuku.privileged.api"/>
+    <package android:name="com.promolandia.tvmagnet.controle"/>
     <package android:name="com.samsung.android.lool"/>
     <package android:name="com.samsung.android.sm"/>
   </queries>
